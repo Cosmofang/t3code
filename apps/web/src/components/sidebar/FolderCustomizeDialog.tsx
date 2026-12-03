@@ -28,6 +28,7 @@ import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { buildFolderUpdate } from "./folderCustomize.logic";
 import { FolderDirectoryField, useFolderDirectoryStatus } from "./FolderDirectoryField";
+import { FolderOriginField, useFolderOrigin } from "./FolderOriginField";
 import { threadFolderTintClassName } from "./SidebarThreadFolderHeader";
 
 const MAX_NAME_LENGTH = 80;
@@ -130,8 +131,10 @@ function FolderCustomizeBody({
   const icon = hasIcon ? projectIconFromDraft(iconDraft) : null;
   const iconInvalid = hasIcon && icon === null;
   const nameInvalid = name.trim() === "";
+  const folderOrigin = useFolderOrigin(folder, workspaceRoot);
 
   const save = async () => {
+    if (!(await folderOrigin.saveFirst())) return;
     setSaving(true);
     let root = workspaceRoot;
     if (directoryStatus === "new-project") {
@@ -195,6 +198,7 @@ function FolderCustomizeBody({
           onChange={setWorkspaceRoot}
           onCreateGitChange={setCreateGit}
         />
+        <FolderOriginField origin={folderOrigin} />
         <ProjectIconPicker
           draft={iconDraft}
           onDraftChange={(draft) => {
@@ -224,7 +228,13 @@ function FolderCustomizeBody({
         </Button>
         <Button
           onClick={() => void save()}
-          disabled={saving || nameInvalid || iconInvalid || directoryStatus === "invalid"}
+          disabled={
+            saving ||
+            nameInvalid ||
+            iconInvalid ||
+            directoryStatus === "invalid" ||
+            folderOrigin.blocksSave
+          }
         >
           {saving ? <T>Saving…</T> : <T>Save</T>}
         </Button>
