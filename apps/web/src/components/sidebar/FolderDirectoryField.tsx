@@ -27,6 +27,29 @@ export function useFolderDirectoryStatus(
 }
 
 /**
+ * The native folder picker, which can also make a new folder. It browses this machine, so it is
+ * null for other environments and outside the desktop app.
+ */
+export function useDirectoryPicker(
+  environmentId: EnvironmentId,
+): ((current: string) => Promise<string | null>) | null {
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  if (
+    typeof window === "undefined" ||
+    window.desktopBridge === undefined ||
+    environmentId !== primaryEnvironmentId
+  ) {
+    return null;
+  }
+  return async (current) => {
+    const api = readLocalApi();
+    if (!api) return null;
+    const typed = current.trim();
+    return api.dialogs.pickFolder(typed ? { initialPath: typed } : undefined).catch(() => null);
+  };
+}
+
+/**
  * A folder's working directory: optional, typed or picked. A directory that is not a project yet
  * is added as one when the folder is saved, with a Git repository when `createGit` is on.
  */
@@ -41,23 +64,7 @@ export function FolderDirectoryField(props: {
   readonly onCreateGitChange: (createGit: boolean) => void;
 }) {
   const gt = useGT();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  // The native picker browses this machine, so it only fits folders on the local environment.
-  // It can also make a new folder.
-  const canPickDirectory =
-    typeof window !== "undefined" &&
-    window.desktopBridge !== undefined &&
-    props.environmentId === primaryEnvironmentId;
-  const typed = props.value.trim();
-
-  const pickDirectory = async () => {
-    const api = readLocalApi();
-    if (!api) return;
-    const picked = await api.dialogs
-      .pickFolder(typed ? { initialPath: typed } : undefined)
-      .catch(() => null);
-    if (picked) props.onChange(picked);
-  };
+  const pickDirectory = useDirectoryPicker(props.environmentId);
 
   return (
     <div className="space-y-1.5">
@@ -76,12 +83,16 @@ export function FolderDirectoryField(props: {
           aria-invalid={props.status === "invalid"}
           onChange={(event) => props.onChange(event.currentTarget.value)}
         />
-        {canPickDirectory ? (
+        {pickDirectory ? (
           <Button
             variant="outline"
             size="sm"
             disabled={props.disabled}
-            onClick={() => void pickDirectory()}
+            onClick={() => {
+              void pickDirectory(props.value).then((picked) => {
+                if (picked) props.onChange(picked);
+              });
+            }}
           >
             <T>Choose…</T>
           </Button>

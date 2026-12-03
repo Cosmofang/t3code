@@ -144,7 +144,7 @@ function FolderCustomizeBody({
         setSaving(false);
         return;
       }
-      root = added;
+      root = added.workspaceRoot;
     }
     const update = buildFolderUpdate(folder, { name, icon, workspaceRoot: root });
     if (update === null) {

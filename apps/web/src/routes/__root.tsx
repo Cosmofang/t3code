@@ -20,6 +20,7 @@ import { CommandPalette } from "../components/CommandPalette";
 import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialog";
 import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
 import { UseInAnotherAppDialogHost } from "../components/mcp/UseInAnotherAppDialog";
+import { AddProjectDialog } from "../components/AddProjectDialog";
 import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { WorktreeLayoutApprovalDialogHost } from "../components/WorktreeLayoutApprovalDialogHost";
@@ -207,6 +208,7 @@ function RootRouteBranch() {
       {isElectron ? <LiveBuildAutoRestart /> : null}
       <RelayClientInstallDialog />
       <ConnectOnboardingDialog />
+      <AddProjectDialog />
       <FolderCreateDialog />
       <TurnIntoProjectDialog />
       <SshPasswordPromptDialog />

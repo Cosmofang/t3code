@@ -10,22 +10,25 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
 import { msg } from "gt-react";
 
+import { openCommandPalette } from "../commandPaletteBus";
+import type { DraftId } from "../composerDraftStore";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { m } from "../i18n/messages";
 import { newProjectId } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { waitForProject } from "./entities";
+import { readPrimaryEnvironmentId } from "./environments";
 import { projectEnvironment } from "./projects";
 import { environmentServerConfigsAtom } from "./server";
 import { vcsEnvironment } from "./vcs";
 
-// One choice for new projects, folders that add their directory, and threads turned into projects.
+// One choice for added projects, folders that add their directory, and threads turned into projects.
 const CREATE_GIT_REPOSITORY_KEY = "t3code:create-git-repository";
 
 /** Whether a new project folder starts as a Git repository: the last choice, off until one is made. */
@@ -33,10 +36,7 @@ export function useCreateGitRepositoryChoice() {
   return useLocalStorage(CREATE_GIT_REPOSITORY_KEY, false, Schema.Boolean);
 }
 
-/**
- * Whether the server takes a location and a Git choice for new projects, and a name for a thread
- * turned into a project. An older one ignores them, so the choice is not offered there.
- */
+/** Whether the server names a thread turned into a project as asked; an older one ignores it. */
 export function useSupportsProjectCreateOptions(environmentId: EnvironmentId | null): boolean {
   const configs = useAtomValue(environmentServerConfigsAtom);
   if (environmentId === null) return false;
@@ -77,16 +77,33 @@ export function toastProjectWithoutGit(name: string, error: string): void {
   );
 }
 
+/** Whether `cwd` is already inside a Git repository; a failed check counts as not. */
+async function isInsideGitRepository(environmentId: EnvironmentId, cwd: string): Promise<boolean> {
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    vcsEnvironment.refreshLocalStatusForPicker,
+    { environmentId, input: { cwd } },
+    { label: "check git repository", reportFailure: false },
+  );
+  return result._tag === "Success" && result.value.isRepo;
+}
+
+export interface AddedProject {
+  readonly projectRef: ScopedProjectRef;
+  /** The project's directory as the server stored it. */
+  readonly workspaceRoot: string;
+}
+
 /**
  * Adds `directory` as a project, creating the folder when it is missing, and starts a Git
- * repository in it when asked. Toasts what fails; resolves to the project's directory as the
- * server stored it, or null when there is no project.
+ * repository in it when asked, unless it already sits in one. Toasts what fails; resolves to
+ * the project, or null when there is none.
  */
 export async function addDirectoryAsProject(input: {
   readonly environmentId: EnvironmentId;
   readonly directory: string;
   readonly initializeGit: boolean;
-}): Promise<string | null> {
+}): Promise<AddedProject | null> {
   const workspaceRoot = resolveProjectPathForDispatch(input.directory);
   const title = inferProjectTitleFromPath(workspaceRoot);
   const projectId = newProjectId();
@@ -117,16 +134,46 @@ export async function addDirectoryAsProject(input: {
     }
     return null;
   }
-  // The server expands "~" and stores the full path; the folder must name the same one.
-  const project = await waitForProject(scopeProjectRef(input.environmentId, projectId)).catch(
-    () => null,
-  );
+  // The server expands "~" and stores the full path; callers must name the same one.
+  const projectRef = scopeProjectRef(input.environmentId, projectId);
+  const project = await waitForProject(projectRef).catch(() => null);
   const root = project?.workspaceRoot ?? workspaceRoot;
-  if (input.initializeGit) {
+  // A nested repository is never what was meant, and an existing one needs nothing.
+  if (input.initializeGit && !(await isInsideGitRepository(input.environmentId, root))) {
     const gitError = await initializeGitRepository(input.environmentId, root);
     if (gitError !== null) toastProjectWithoutGit(title, gitError);
   }
-  return root;
+  return { projectRef, workspaceRoot: root };
+}
+
+export interface AddProjectRequest {
+  readonly environmentId: EnvironmentId;
+  /** The draft whose project picker asked; it moves to the added project. */
+  readonly draftId: DraftId | null;
+}
+
+/** The open Add project dialog's request. */
+export const addProjectRequestAtom = Atom.make<AddProjectRequest | null>(null).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("web-add-project-request"),
+);
+
+/**
+ * Opens the Add project dialog on the primary environment. With no environment yet, the command
+ * palette's Add project view helps connect one.
+ */
+export function openAddProjectDialog(input: { readonly draftId?: DraftId | null } = {}): void {
+  const draftId = input.draftId ?? null;
+  const environmentId = readPrimaryEnvironmentId();
+  if (environmentId === null) {
+    openCommandPalette({ open: "add-project", draftId });
+    return;
+  }
+  appAtomRegistry.set(addProjectRequestAtom, { environmentId, draftId });
+}
+
+export function closeAddProjectDialog(): void {
+  appAtomRegistry.set(addProjectRequestAtom, null);
 }
 
 /** The No project thread whose "Turn into project" dialog is open. */

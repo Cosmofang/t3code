@@ -65,15 +65,16 @@ function FolderCreateBody({
     setSaving(true);
     let workspaceRoot: string | null = directory.trim() === "" ? null : directory.trim();
     if (directoryStatus === "new-project") {
-      workspaceRoot = await addDirectoryAsProject({
+      const added = await addDirectoryAsProject({
         environmentId: request.environmentId,
         directory,
         initializeGit: createGit,
       });
-      if (workspaceRoot === null) {
+      if (added === null) {
         setSaving(false);
         return;
       }
+      workspaceRoot = added.workspaceRoot;
     }
     // An unnamed folder with a directory takes the directory's name.
     const typedName = name.trim();

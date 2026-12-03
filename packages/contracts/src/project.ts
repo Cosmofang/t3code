@@ -570,10 +570,6 @@ export type ProjectEnsureScratchResult = typeof ProjectEnsureScratchResult.Type;
 
 export const ProjectCreateNewInput = Schema.Struct({
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
-  /** The absolute folder the project's own folder goes in; the server's projects folder when left out. */
-  parentDirectory: Schema.optionalKey(TrimmedNonEmptyString),
-  /** Whether the new folder starts as a Git repository with a first commit. Yes when left out. */
-  initializeGit: Schema.optionalKey(Schema.Boolean),
 });
 export type ProjectCreateNewInput = typeof ProjectCreateNewInput.Type;
 

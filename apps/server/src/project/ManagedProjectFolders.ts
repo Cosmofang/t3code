@@ -120,17 +120,8 @@ export class ManagedProjectFolders extends Context.Service<
       readonly text: string;
     }) => Effect.Effect<Option.Option<string>, ScratchFolderError>;
     readonly namedProjectsRoot: string;
-    /**
-     * Creates a folder named after `name` in `parentDirectory` (the projects folder by default)
-     * and adds it as a project. With `initializeGit` (the default) the folder starts as a Git
-     * repository with a first commit. Removes failed/cancelled creations' folders only while no
-     * project owns them.
-     */
-    readonly createNamedProject: (input: {
-      readonly name: string;
-      readonly parentDirectory?: string;
-      readonly initializeGit?: boolean;
-    }) => Effect.Effect<
+    /** Removes failed/cancelled creations' folders only while no project owns them. */
+    readonly createNamedProject: (input: { readonly name: string }) => Effect.Effect<
       {
         readonly projectId: ProjectId;
         readonly workspaceRoot: string;
@@ -403,19 +394,13 @@ const make = Effect.gen(function* () {
 
   const claimNamedFolder = Effect.fn("ManagedProjectFolders.claimNamedFolder")(function* (
     name: string,
-    parentDirectory: string,
   ) {
-    // A relative path would land wherever the server happens to run.
-    if (!path.isAbsolute(parentDirectory)) {
-      return yield* new NamedProjectFolderError({
-        folder: parentDirectory,
-        cause: "The location must be an absolute path.",
-      });
-    }
     yield* fileSystem
-      .makeDirectory(parentDirectory, { recursive: true })
+      .makeDirectory(namedProjectsRoot, { recursive: true })
       .pipe(
-        Effect.mapError((cause) => new NamedProjectFolderError({ folder: parentDirectory, cause })),
+        Effect.mapError(
+          (cause) => new NamedProjectFolderError({ folder: namedProjectsRoot, cause }),
+        ),
       );
     const folderName = newProjectFolderName(name);
     const claimed = yield* claimFreeFolder(
@@ -424,28 +409,19 @@ const make = Effect.gen(function* () {
           attempt > MAX_NAMED_FOLDER_ATTEMPTS
             ? Option.none()
             : Option.some(
-                path.join(parentDirectory, attempt === 1 ? folderName : `${folderName}-${attempt}`),
+                path.join(
+                  namedProjectsRoot,
+                  attempt === 1 ? folderName : `${folderName}-${attempt}`,
+                ),
               ),
         ),
       (folder, cause) => new NamedProjectFolderError({ folder, cause }),
     );
     if (Option.isSome(claimed)) return claimed.value;
     return yield* new NamedProjectFolderError({
-      folder: path.join(parentDirectory, folderName),
+      folder: path.join(namedProjectsRoot, folderName),
       cause: `Every folder name for "${folderName}" is taken.`,
     });
-  });
-
-  const writeStarterFiles = Effect.fn("ManagedProjectFolders.writeStarterFiles")(function* (
-    cwd: string,
-    name: string,
-  ) {
-    yield* fileSystem.writeFileString(path.join(cwd, "README.md"), namedProjectReadme(name));
-    yield* fileSystem.makeDirectory(path.join(cwd, "assets"));
-    yield* fileSystem.writeFileString(
-      path.join(cwd, "assets", "icon.svg"),
-      namedProjectIconSvg(name),
-    );
   });
 
   const scaffoldRepository = Effect.fn("ManagedProjectFolders.scaffoldRepository")(function* (
@@ -462,7 +438,12 @@ const make = Effect.gen(function* () {
       args: ["init", `--initial-branch=${branch}`],
       timeoutMs: 10_000,
     });
-    yield* writeStarterFiles(cwd, name);
+    yield* fileSystem.writeFileString(path.join(cwd, "README.md"), namedProjectReadme(name));
+    yield* fileSystem.makeDirectory(path.join(cwd, "assets"));
+    yield* fileSystem.writeFileString(
+      path.join(cwd, "assets", "icon.svg"),
+      namedProjectIconSvg(name),
+    );
     // Force explicit filenames so global ignore rules cannot drop them, and keep
     // core.safecrlf=true from refusing the LF files under CRLF conversion.
     yield* git.execute({
@@ -490,17 +471,10 @@ const make = Effect.gen(function* () {
   const createNamedProject: ManagedProjectFolders["Service"]["createNamedProject"] = Effect.fn(
     "ManagedProjectFolders.createNamedProject",
   )(function* (input) {
-    const workspaceRoot = yield* claimNamedFolder(
-      input.name,
-      input.parentDirectory ?? namedProjectsRoot,
-    );
+    const workspaceRoot = yield* claimNamedFolder(input.name);
     const removeFolder = fileSystem.remove(workspaceRoot, { recursive: true }).pipe(Effect.ignore);
-    const scaffold =
-      input.initializeGit === false
-        ? writeStarterFiles(workspaceRoot, input.name).pipe(Effect.as(undefined))
-        : scaffoldRepository(workspaceRoot, input.name);
     const prepared = yield* Effect.all([
-      scaffold.pipe(
+      scaffoldRepository(workspaceRoot, input.name).pipe(
         Effect.mapError((cause) => new NamedProjectFolderError({ folder: workspaceRoot, cause })),
       ),
       random
