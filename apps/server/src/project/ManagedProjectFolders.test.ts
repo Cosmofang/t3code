@@ -475,6 +475,53 @@ it.effect("starts a named project as a committed repository, and suffixes a take
   ),
 );
 
+it.effect("starts a named project in a chosen folder, without Git when asked", () =>
+  withScratch(({ baseDir }) =>
+    Effect.gen(function* () {
+      const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const projects = yield* ProjectService.ProjectService;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      // The location does not exist yet; the picker can name a folder it is about to create.
+      const parentDirectory = path.join(baseDir, "code", "clients");
+
+      const created = yield* folders.createNamedProject({
+        name: "Pinball Stats",
+        parentDirectory,
+        initializeGit: false,
+      });
+
+      assert.equal(created.workspaceRoot, path.join(parentDirectory, "pinball-stats"));
+      assert.isUndefined(created.commitError);
+      const project = Option.getOrThrow(yield* projects.getById(created.projectId));
+      assert.equal(project.workspaceRoot, created.workspaceRoot);
+      assert.isTrue(yield* fileSystem.exists(path.join(created.workspaceRoot, "README.md")));
+      assert.isTrue(
+        yield* fileSystem.exists(path.join(created.workspaceRoot, "assets", "icon.svg")),
+      );
+      assert.isFalse(yield* fileSystem.exists(path.join(created.workspaceRoot, ".git")));
+      assert.isFalse(yield* fileSystem.exists(path.join(baseDir, "projects", "pinball-stats")));
+    }),
+  ),
+);
+
+it.effect("refuses a relative location for a named project", () =>
+  withScratch(({ baseDir }) =>
+    Effect.gen(function* () {
+      const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+
+      const failure = yield* Effect.flip(
+        folders.createNamedProject({ name: "Loose", parentDirectory: "code/loose" }),
+      );
+
+      assert.equal(failure._tag, "NamedProjectFolderError");
+      assert.isFalse(yield* fileSystem.exists(path.join(baseDir, "projects", "loose")));
+    }),
+  ),
+);
+
 it.effect("gives concurrent named projects with the same name distinct folders", () =>
   withScratch(() =>
     withGitEnv(

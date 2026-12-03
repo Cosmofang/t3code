@@ -12,6 +12,11 @@ const scopes = vi.hoisted(() => ({
   denied: undefined as string | undefined,
   sourceControl: undefined as unknown,
 }));
+// The local server's capabilities; a test turns one on and back off.
+const capabilities = vi.hoisted(() => ({
+  projectCloneTracking: true,
+  projectCreateOptions: false,
+}));
 const setup = (deniedScope?: string, sourceControl?: unknown) => {
   scopes.denied = deniedScope;
   scopes.sourceControl = sourceControl;
@@ -85,7 +90,7 @@ vi.mock("../state/environments", async (original) => ({
         connection: { phase: "connected" },
         entry: { target: { _tag: "PrimaryConnectionTarget" } },
         serverConfig: {
-          environment: { platform: { os: "linux" }, capabilities: { projectCloneTracking: true } },
+          environment: { platform: { os: "linux" }, capabilities },
           settings: { addProjectBaseDirectory: "/workspace/" },
           newProjectsRoot: "/workspace/",
         },
@@ -231,6 +236,32 @@ it.each([
   await expect.element(submit).toBeEnabled();
   await userEvent.keyboard("{Tab}");
   await expect.element(submit).toHaveFocus();
+});
+
+it("starts a new project without Git unless asked, and turns Git on to publish", async () => {
+  setup(undefined, githubAvailable);
+  capabilities.projectCreateOptions = true;
+  localStorage.removeItem("t3code:create-git-repository");
+  try {
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await act(() => openCommandPalette({ open: "add-project" }));
+    await page.getByText("New project", { exact: true }).click();
+    await page.getByRole("combobox").fill("demo-project");
+    const git = page.getByRole("option", { name: /Create a Git repository/ });
+    const publish = page.getByRole("option", { name: /Create private repository/ });
+    await expect.element(git).toHaveAttribute("aria-checked", "false");
+
+    await publish.click();
+    await expect.element(publish).toHaveAttribute("aria-checked", "true");
+    await expect.element(git).toHaveAttribute("aria-checked", "true");
+
+    await git.click();
+    await expect.element(git).toHaveAttribute("aria-checked", "false");
+    await expect.element(publish).toHaveAttribute("aria-checked", "false");
+  } finally {
+    capabilities.projectCreateOptions = false;
+    localStorage.removeItem("t3code:create-git-repository");
+  }
 });
 
 it("tells screen readers whether a new project will be published", async () => {

@@ -121,6 +121,7 @@ import {
 import { useClientSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
+import { useCreateGitRepositoryChoice } from "../state/projectSetup";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
@@ -583,6 +584,9 @@ function OpenCommandPaletteDialog(props: {
     readonly sourcesEnvironmentId: EnvironmentId | null;
   } | null>(null);
   const [newProjectPublishes, setNewProjectPublishes] = useState(false);
+  // Null keeps the server's projects folder.
+  const [newProjectParentDirectory, setNewProjectParentDirectory] = useState<string | null>(null);
+  const [newProjectCreatesGit, setNewProjectCreatesGit] = useCreateGitRepositoryChoice();
   const [newProjectPublishKind, setNewProjectPublishKind] =
     useState<SourceControlProviderKind | null>(null);
   const [isCreatingNewProject, setIsCreatingNewProject] = useState(false);
@@ -1110,6 +1114,7 @@ function OpenCommandPaletteDialog(props: {
     setAddProjectCloneFlow(null);
     setNewProjectFlow({ environmentId, sourcesEnvironmentId });
     setNewProjectPublishes(false);
+    setNewProjectParentDirectory(null);
     setNewProjectPublishKind(null);
     pushPaletteView({
       addonIcon: <FolderGit2Icon className={ADDON_ICON_CLASS} />,
@@ -2156,6 +2161,11 @@ function OpenCommandPaletteDialog(props: {
     newProjectPublishKind,
   );
   const newProjectName = query.trim();
+  // An older server always starts a repository in its projects folder.
+  const newProjectHasOptions =
+    environments.find((environment) => environment.environmentId === newProjectFlow?.environmentId)
+      ?.serverConfig?.environment.capabilities.projectCreateOptions === true;
+  const newProjectGit = !newProjectHasOptions || newProjectCreatesGit;
   const canSubmitNewProject =
     newProjectFlow !== null &&
     newProjectName.length > 0 &&
@@ -2172,7 +2182,13 @@ function OpenCommandPaletteDialog(props: {
       createNewProject({
         environmentId: newProjectFlow.environmentId,
         name: newProjectName,
-        publishTo: newProjectPublishes ? newProjectPublishTarget : null,
+        ...(newProjectHasOptions
+          ? {
+              parentDirectory: newProjectParentDirectory,
+              initializeGit: newProjectCreatesGit,
+            }
+          : {}),
+        publishTo: newProjectPublishes && newProjectGit ? newProjectPublishTarget : null,
       }),
     );
     newProjectSubmittingRef.current = false;
@@ -2454,7 +2470,23 @@ function OpenCommandPaletteDialog(props: {
     group.value === "directories" ? { ...group, label: gt("Select where to clone") } : group,
   );
 
-  const newProjectsRoot = newProjectFlow ? newProjectsRootFor(newProjectFlow.environmentId) : null;
+  const newProjectsRoot = newProjectFlow
+    ? (newProjectParentDirectory ?? newProjectsRootFor(newProjectFlow.environmentId))
+    : null;
+  // The native picker browses this machine, so only the local environment can move the project.
+  const canPickNewProjectLocation =
+    newProjectHasOptions &&
+    window.desktopBridge !== undefined &&
+    newProjectFlow !== null &&
+    newProjectFlow.environmentId === primaryEnvironmentId;
+  const pickNewProjectLocation = async () => {
+    const api = readLocalApi();
+    if (!api) return;
+    const picked = await api.dialogs
+      .pickFolder(newProjectsRoot === null ? undefined : { initialPath: newProjectsRoot })
+      .catch(() => null);
+    if (picked) setNewProjectParentDirectory(picked);
+  };
   const newProjectPathPreview =
     newProjectsRoot === null ? null : getNewProjectPathPreview(newProjectsRoot, newProjectName);
   const newProjectPublishToggleValue = "new-project:publish";
@@ -2472,6 +2504,8 @@ function OpenCommandPaletteDialog(props: {
   };
   const switchNewProjectEnvironment = (environmentId: EnvironmentId) => {
     setNewProjectFlow((flow) => (flow === null ? flow : { ...flow, environmentId }));
+    // A folder picked on one machine means nothing on another.
+    setNewProjectParentDirectory(null);
     setAddProjectEnvironmentId(environmentId);
   };
   const selectedNewProjectEnvironment =
@@ -2535,57 +2569,103 @@ function OpenCommandPaletteDialog(props: {
             },
           ],
         };
-  const newProjectOptionGroups: CommandPaletteView["groups"] =
+  const newProjectLocationItem: CommandPaletteActionItem | null =
+    !canPickNewProjectLocation || newProjectsRoot === null
+      ? null
+      : {
+          kind: "action",
+          value: "new-project:location",
+          searchTerms: [],
+          title: gt("Location", { $context: "where a new project folder goes" }),
+          description: newProjectsRoot,
+          icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+          titleTrailingContent: (
+            <span className="ms-auto shrink-0 text-muted-foreground text-xs">
+              {gt("Change…", { $context: "pick another folder" })}
+            </span>
+          ),
+          ...(isCreatingNewProject ? { disabled: true } : {}),
+          keepOpen: true,
+          run: pickNewProjectLocation,
+        };
+  const newProjectGitItem: CommandPaletteActionItem | null = !newProjectHasOptions
+    ? null
+    : {
+        kind: "action",
+        value: "new-project:git",
+        searchTerms: [],
+        title: gt("Create a Git repository"),
+        description: gt("Commits the starter README and icon"),
+        icon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
+        titleTrailingContent: (
+          <span className="pointer-events-none ms-auto flex">
+            <Checkbox checked={newProjectCreatesGit} tabIndex={-1} aria-hidden />
+          </span>
+        ),
+        ...(isCreatingNewProject ? { disabled: true } : {}),
+        keepOpen: true,
+        checked: newProjectCreatesGit,
+        run: async () => {
+          const next = !newProjectCreatesGit;
+          setNewProjectCreatesGit(next);
+          // A hosted repository needs a local one to push.
+          if (!next) setNewProjectPublishes(false);
+        },
+      };
+  const newProjectPublishItem: CommandPaletteActionItem | null =
     newProjectPublishTarget === null || newProjectPathPreview === null
-      ? []
-      : [
-          {
-            value: "new-project-options",
-            label: gt("Options"),
-            items: [
-              {
-                kind: "action",
-                value: newProjectPublishToggleValue,
-                searchTerms: [],
-                title:
-                  newProjectPublishTargets.length > 1
-                    ? gt("Create private repository")
-                    : gt("Create private repository on {host}", {
-                        host: newProjectPublishTarget.definition.label,
-                      }),
-                description:
-                  newProjectName.length > 0
-                    ? getNewProjectRepository(newProjectPublishTarget, newProjectPathPreview)
-                    : (newProjectPublishTarget.owner ??
-                      gt("Your {host} account", {
-                        host: newProjectPublishTarget.definition.label,
-                      })),
-                icon: sourceControlHostIcon(newProjectPublishTarget.definition, ITEM_ICON_CLASS),
-                titleTrailingContent: (
-                  <span className="ms-auto flex items-center gap-2">
-                    {newProjectPublishTargets.length > 1 ? (
-                      <NewProjectPublishHostPicker
-                        disabled={isCreatingNewProject}
-                        targets={newProjectPublishTargets}
-                        value={newProjectPublishTarget.definition.kind}
-                        onValueChange={setNewProjectPublishKind}
-                      />
-                    ) : null}
-                    <span className="pointer-events-none flex">
-                      <Checkbox checked={newProjectPublishes} tabIndex={-1} aria-hidden />
-                    </span>
-                  </span>
-                ),
-                ...(isCreatingNewProject ? { disabled: true } : {}),
-                keepOpen: true,
-                checked: newProjectPublishes,
-                run: async () => {
-                  setNewProjectPublishes((publishes) => !publishes);
-                },
-              },
-            ],
+      ? null
+      : {
+          kind: "action",
+          value: newProjectPublishToggleValue,
+          searchTerms: [],
+          title:
+            newProjectPublishTargets.length > 1
+              ? gt("Create private repository")
+              : gt("Create private repository on {host}", {
+                  host: newProjectPublishTarget.definition.label,
+                }),
+          description:
+            newProjectName.length > 0
+              ? getNewProjectRepository(newProjectPublishTarget, newProjectPathPreview)
+              : (newProjectPublishTarget.owner ??
+                gt("Your {host} account", {
+                  host: newProjectPublishTarget.definition.label,
+                })),
+          icon: sourceControlHostIcon(newProjectPublishTarget.definition, ITEM_ICON_CLASS),
+          titleTrailingContent: (
+            <span className="ms-auto flex items-center gap-2">
+              {newProjectPublishTargets.length > 1 ? (
+                <NewProjectPublishHostPicker
+                  disabled={isCreatingNewProject}
+                  targets={newProjectPublishTargets}
+                  value={newProjectPublishTarget.definition.kind}
+                  onValueChange={setNewProjectPublishKind}
+                />
+              ) : null}
+              <span className="pointer-events-none flex">
+                <Checkbox checked={newProjectPublishes} tabIndex={-1} aria-hidden />
+              </span>
+            </span>
+          ),
+          ...(isCreatingNewProject ? { disabled: true } : {}),
+          keepOpen: true,
+          checked: newProjectPublishes,
+          run: async () => {
+            const next = !newProjectPublishes;
+            setNewProjectPublishes(next);
+            if (next && newProjectHasOptions) setNewProjectCreatesGit(true);
           },
-        ];
+        };
+  const newProjectOptionItems = [
+    newProjectLocationItem,
+    newProjectGitItem,
+    newProjectPublishItem,
+  ].filter((item): item is CommandPaletteActionItem => item !== null);
+  const newProjectOptionGroups: CommandPaletteView["groups"] =
+    newProjectPathPreview === null || newProjectOptionItems.length === 0
+      ? []
+      : [{ value: "new-project-options", label: gt("Options"), items: newProjectOptionItems }];
 
   let displayedGroups: CommandPaletteView["groups"] = filteredGroups;
   if (newProjectFlow !== null) {

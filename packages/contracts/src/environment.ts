@@ -149,6 +149,11 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   boardTasks: Schema.optionalKey(Schema.Boolean),
   threadAutoSettleOptOut: Schema.optionalKey(Schema.Boolean),
   threadProjectFromScratch: Schema.optionalKey(Schema.Boolean),
+  /**
+   * `projects.createNew` takes `parentDirectory` and `initializeGit`, and
+   * `projects.createFromThread` takes `title`. An older server ignores them.
+   */
+  projectCreateOptions: Schema.optionalKey(Schema.Boolean),
   threadTitleRegeneration: Schema.optionalKey(Schema.Boolean),
   threadVisitedTracking: Schema.optionalKey(Schema.Boolean),
   threadPullRequestLinking: Schema.optionalKey(Schema.Boolean),

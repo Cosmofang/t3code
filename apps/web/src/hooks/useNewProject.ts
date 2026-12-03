@@ -74,11 +74,19 @@ export function useNewProject(openProject: (projectRef: ScopedProjectRef) => Pro
   return async (input: {
     readonly environmentId: EnvironmentId;
     readonly name: string;
+    /** The folder the project's folder goes in; null or left out keeps the server's. */
+    readonly parentDirectory?: string | null;
+    /** Left out, the server starts a repository as it always has. */
+    readonly initializeGit?: boolean;
     readonly publishTo: NewProjectPublishTarget | null;
   }): Promise<boolean> => {
     const result = await createNew({
       environmentId: input.environmentId,
-      input: { name: input.name },
+      input: {
+        name: input.name,
+        ...(input.parentDirectory ? { parentDirectory: input.parentDirectory } : {}),
+        ...(input.initializeGit === undefined ? {} : { initializeGit: input.initializeGit }),
+      },
     });
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {

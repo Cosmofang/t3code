@@ -570,6 +570,10 @@ export type ProjectEnsureScratchResult = typeof ProjectEnsureScratchResult.Type;
 
 export const ProjectCreateNewInput = Schema.Struct({
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  /** The absolute folder the project's own folder goes in; the server's projects folder when left out. */
+  parentDirectory: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Whether the new folder starts as a Git repository with a first commit. Yes when left out. */
+  initializeGit: Schema.optionalKey(Schema.Boolean),
 });
 export type ProjectCreateNewInput = typeof ProjectCreateNewInput.Type;
 
@@ -583,6 +587,8 @@ export type ProjectCreateNewResult = typeof ProjectCreateNewResult.Type;
 
 export const ProjectCreateFromThreadInput = Schema.Struct({
   threadId: ThreadId,
+  /** The new project's name; the thread's title when left out. */
+  title: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
 });
 export type ProjectCreateFromThreadInput = typeof ProjectCreateFromThreadInput.Type;
 
