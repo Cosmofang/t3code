@@ -320,6 +320,7 @@ import {
   SidebarChromeFooter,
   SidebarChromeHeader,
 } from "./sidebar/SidebarChrome";
+import { LanGroupSidebarSection } from "../lanGroup/shell/LanGroupSidebarSection";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
 import {
@@ -4525,6 +4526,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               onClearSearch={clearThreadSearch}
             />
             <SidebarBoardLink />
+            <LanGroupSidebarSection />
           </SidebarGroup>
         }
       >
