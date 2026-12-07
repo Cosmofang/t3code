@@ -79,7 +79,13 @@ import { BoardSuggestions } from "./BoardSuggestions";
 import { BoardTodayView } from "./BoardTodayView";
 import { tasksOf } from "./boardTasks.logic";
 import { dropThreadsOnBoardColumn } from "./boardThreadDrop";
-import { boardPathKey, cardKeyString, sameCardKey, useBoardUiStore } from "./boardUiStore";
+import {
+  type BoardViewTab,
+  boardPathKey,
+  cardKeyString,
+  sameCardKey,
+  useBoardUiStore,
+} from "./boardUiStore";
 import { BOARD_COLUMN_DOT, useBoardColumnLabels } from "./useBoardColumnLabels";
 
 const BoardPageViewSchema = Schema.Literals(["today", "board", "timeline", "decisions"]);
@@ -200,14 +206,11 @@ export function BoardView({
     "today",
     BoardPageViewSchema,
   );
-  // The panel beside a thread keeps its own tab, so the page and the panel can differ.
-  const [panelView, setPanelView] = useLocalStorage(
-    "t3code:board:panel-view",
-    "board",
-    BoardPageViewSchema,
-  );
-  const view = layout === "page" ? pageView : panelView;
-  const setView = layout === "page" ? setPageView : setPanelView;
+  const pathKey = boardPathKey(layout === "panel" ? thread : null);
+  // Each thread's panel keeps its own tab, apart from the page and from other threads.
+  const view = layout === "page" ? pageView : (ui.panelViews[pathKey] ?? "board");
+  const setView =
+    layout === "page" ? setPageView : (next: BoardViewTab) => ui.setPanelView(pathKey, next);
   const [quickTitle, setQuickTitle] = useState("");
   const [docsOpen, setDocsOpen] = useState(false);
   const [modulesOpen, setModulesOpen] = useState(false);
@@ -246,7 +249,6 @@ export function BoardView({
   );
   const filterOf = (item: { readonly environmentId: string; readonly projectId: string | null }) =>
     boardProjectFilterOf(item, scratchProjectKeys);
-  const pathKey = boardPathKey(layout === "panel" ? thread : null);
   // The page shows every project until one is picked. A thread's panel shows the thread's own.
   const homeFilter =
     layout === "panel" && thread !== null && threadProjectId !== null
