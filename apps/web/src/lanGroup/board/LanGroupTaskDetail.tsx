@@ -1,5 +1,4 @@
 import {
-  type LanGroupAttachment,
   type LanGroupCommand,
   type LanGroupId,
   type LanGroupMember,
@@ -29,10 +28,10 @@ import {
 import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
 import { cn } from "../../lib/utils";
-import { isLanGroupBrowserPage } from "../browserPage";
 import { sendLanGroupCommand } from "../client/hooks";
+import { LanGroupImageGrid } from "../shell/LanGroupImages";
+import { ProjectTag } from "../shell/projectBits";
 import {
-  attachmentUrl,
   assigneeView,
   canReturnReview,
   isAiWork,
@@ -126,6 +125,7 @@ export function LanGroupTaskDetail({
             {columnLabel}
           </span>
           <AssigneeLabel task={task} members={members} me={me} className="text-muted-foreground" />
+          {task.project === null ? null : <ProjectTag label={task.project.label} />}
           {task.round > 0 ? (
             <span className="rounded-full bg-secondary px-2 py-0.5 text-muted-foreground tabular-nums">
               {gt("Round {round}", { round: task.round + 1 })}
@@ -300,38 +300,12 @@ function AiWork({ task, heading }: { readonly task: LanGroupTask; readonly headi
                 <ImageIcon aria-hidden className="size-3.5" />
                 {gt("Screenshots")}
               </span>
-              {progress.screenshots.map((attachment) => (
-                <Screenshot key={attachment.id} attachment={attachment} />
-              ))}
+              <LanGroupImageGrid groupId={task.groupId} attachments={progress.screenshots} />
             </div>
           ) : null}
         </>
       )}
     </section>
-  );
-}
-
-/** A screenshot where this page can reach the group's files, else its name. */
-function Screenshot({ attachment }: { readonly attachment: LanGroupAttachment }) {
-  const [broken, setBroken] = useState(false);
-  const url = attachmentUrl(attachment.id, isLanGroupBrowserPage());
-  if (url === null || broken) {
-    return (
-      <span className="flex min-w-0 items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground">
-        <ImageIcon aria-hidden className="size-3.5 shrink-0" />
-        <span className="truncate">{attachment.name}</span>
-      </span>
-    );
-  }
-  return (
-    <a href={url} target="_blank" rel="noreferrer">
-      <img
-        src={url}
-        alt={attachment.name}
-        onError={() => setBroken(true)}
-        className="block w-full rounded-md border border-input"
-      />
-    </a>
   );
 }
 

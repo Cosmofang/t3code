@@ -1,5 +1,6 @@
 import type {
   LanGroupAiRequest,
+  ProjectId,
   LanGroupAiRequestStatus,
   LanGroupJobDecision,
   LanGroupPersonalAiSettings,
@@ -23,9 +24,8 @@ import {
 } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import { toastManager } from "../../components/ui/toast";
-import { useProjects } from "../../state/entities";
-import { usePrimaryEnvironmentId } from "../../state/environments";
 import { getLanGroupClient, usePersonalAiState } from "../client/hooks";
+import { ProjectChecklist, ProjectTag, useLocalProjects } from "../shell/projectBits";
 import {
   createSettingsSaver,
   isAutoAccepted,
@@ -35,7 +35,7 @@ import {
 } from "./personalAi.logic";
 
 /**
- * AI line ④: 设置 → 个人 AI. Job requests waiting for my yes or no, the project my AI works in,
+ * AI line ④: 设置 → 个人 AI. Job requests waiting for my yes or no, the projects my AI works in,
  * and whose requests start without asking.
  */
 export function PersonalAiSettingsPage() {
@@ -132,45 +132,22 @@ function ProjectRow({
   readonly onChange: (change: SettingsChange) => void;
 }) {
   const gt = useGT();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const projects = useProjects().filter(
-    (project) => project.environmentId === primaryEnvironmentId && project.isScratch !== true,
-  );
-  const selected = projects.find((project) => project.id === settings.projectId) ?? null;
+  const projects = useLocalProjects();
   return (
     <SettingsRow
-      title={gt("Project", { $context: "the project my AI works in" })}
+      title={gt("Projects", { $context: "the projects my AI can work in" })}
       description={gt(
-        "My AI works in this project, each task in a worktree of its own. Accepted requests wait until a project is set.",
+        "Group members pick one of these when they ask my AI for work; the default is used when they pick none. Each task gets a worktree of its own. With none ticked, requests wait.",
       )}
-      control={
-        <Select
-          value={settings.projectId}
-          onValueChange={(value) => {
-            const next = projects.find((project) => project.id === value);
-            if (next !== undefined) onChange((current) => ({ ...current, projectId: next.id }));
-          }}
-        >
-          <SelectTrigger size="sm" aria-label={gt("Project for my AI")}>
-            <SelectValue>
-              {() =>
-                selected?.title ??
-                (settings.projectId === null
-                  ? gt("Choose a project")
-                  : gt("A project not on this computer"))
-              }
-            </SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            {projects.map((project) => (
-              <SelectItem key={project.id} value={project.id}>
-                {project.title}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      }
-    />
+    >
+      <div className="pt-1 pb-3">
+        <ProjectChecklist
+          projects={projects}
+          selected={settings.projectIds}
+          onChange={(next) => onChange((current) => ({ ...current, projectIds: next }))}
+        />
+      </div>
+    </SettingsRow>
   );
 }
 
@@ -246,14 +223,81 @@ function RequestHeading({ request }: { readonly request: LanGroupAiRequest }) {
   );
 }
 
+/**
+ * The project an accepted request will work in: what it asks for, which the person can change to
+ * any project on this computer before accepting.
+ */
+function RequestProjectPicker({
+  request,
+  value,
+  onChange,
+  disabled,
+}: {
+  readonly request: LanGroupAiRequest;
+  readonly value: ProjectId | null;
+  readonly onChange: (projectId: ProjectId) => void;
+  readonly disabled: boolean;
+}) {
+  const gt = useGT();
+  const projects = useLocalProjects();
+  const asked = request.project;
+  const titles = new Map<string, string>(projects.map((project) => [project.id, project.title]));
+  if (asked !== null && !titles.has(asked.id)) titles.set(asked.id, asked.label);
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <span>{gt("Works in", { $context: "the project an AI request will work in" })}</span>
+      <Select
+        value={value}
+        disabled={disabled}
+        onValueChange={(next) => {
+          if (next !== null) onChange(next as ProjectId);
+        }}
+      >
+        <SelectTrigger
+          size="compact"
+          className="w-auto max-w-64 min-w-36"
+          aria-label={gt("Project for this request")}
+        >
+          <SelectValue>
+            {(current: string | null) =>
+              current === null ? gt("Choose a project") : (titles.get(current) ?? current)
+            }
+          </SelectValue>
+        </SelectTrigger>
+        <SelectPopup align="start" alignItemWithTrigger={false}>
+          {asked !== null && !projects.some((project) => project.id === asked.id) ? (
+            <SelectItem value={asked.id}>{asked.label}</SelectItem>
+          ) : null}
+          {projects.map((project) => (
+            <SelectItem key={project.id} value={project.id}>
+              {project.title}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+      {asked !== null && value !== null && value !== asked.id ? (
+        <span>{gt("They asked for {project}", { project: asked.label })}</span>
+      ) : null}
+    </div>
+  );
+}
+
 function PendingRequest({ request }: { readonly request: LanGroupAiRequest }) {
   const gt = useGT();
   const { job } = request;
   const [sending, setSending] = useState<LanGroupJobDecision | null>(null);
+  const [projectId, setProjectId] = useState<ProjectId | null>(null);
+  const chosen = projectId ?? request.project?.id ?? null;
   const decide = async (decision: LanGroupJobDecision) => {
     setSending(decision);
     try {
-      await getLanGroupClient().decidePersonalAi({ jobId: job.id, decision });
+      await getLanGroupClient().decidePersonalAi({
+        jobId: job.id,
+        decision,
+        ...(decision === "accept" && projectId !== null && projectId !== request.project?.id
+          ? { projectId }
+          : {}),
+      });
     } catch (error) {
       toastManager.add({
         type: "error",
@@ -305,6 +349,12 @@ function PendingRequest({ request }: { readonly request: LanGroupAiRequest }) {
           </T>
         </p>
       )}
+      <RequestProjectPicker
+        request={request}
+        value={chosen}
+        onChange={setProjectId}
+        disabled={sending !== null}
+      />
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <span className="text-xs text-muted-foreground">
           {gt("{name}'s requests need your yes or no.", { name: job.requestedBy.name })}
@@ -356,6 +406,7 @@ function RecentRequest({ request }: { readonly request: LanGroupAiRequest }) {
     <div className="flex min-w-0 items-center gap-3 px-3 py-2.5 sm:px-4">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-sm text-foreground">{request.job.task.title}</span>
+        {request.project === null ? null : <ProjectTag label={request.project.label} />}
         <span className="truncate text-xs text-muted-foreground">
           {request.job.round > 0
             ? gt("{name} · {group} · round {round}", {

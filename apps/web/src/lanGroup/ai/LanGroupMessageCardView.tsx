@@ -27,6 +27,7 @@ import { Button } from "../../components/ui/button";
 import { toastManager } from "../../components/ui/toast";
 import { cn } from "../../lib/utils";
 import { sendLanGroupCommand } from "../client/hooks";
+import { ProjectTag } from "../shell/projectBits";
 import type { LanGroupMessageCardViewProps } from "../slots";
 import {
   assigneeName,
@@ -208,6 +209,7 @@ function DraftCard({
                   {gt("after {steps}", { steps: row.after.join(", ") })}
                 </span>
               ) : null}
+              {row.task.project === null ? null : <ProjectTag label={row.task.project.label} />}
             </span>
             <AssigneeLabel assignee={row.task.assignee} members={snapshot.members} />
             {detailsShown ? <DraftTaskDetails task={row.task} /> : null}
@@ -335,7 +337,10 @@ function ProgressCard({
     >
       <div className="flex min-w-0 flex-col gap-1">
         <h3 className="text-base font-semibold text-foreground">{task.title}</h3>
-        <AssigneeLabel assignee={task.assignee} members={members} />
+        <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <AssigneeLabel assignee={task.assignee} members={members} />
+          {task.project === null ? null : <ProjectTag label={task.project.label} />}
+        </span>
       </div>
       {card.status === "declined" || card.status === "failed" ? null : (
         <ol className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
