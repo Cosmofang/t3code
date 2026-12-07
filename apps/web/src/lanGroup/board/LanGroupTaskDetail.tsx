@@ -7,6 +7,7 @@ import {
   type LanGroupTask,
   type LanGroupTaskId,
   LAN_GROUP_RETURN_REASON_MAX_LENGTH,
+  lanGroupJobId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
@@ -28,7 +29,8 @@ import {
 import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
 import { cn } from "../../lib/utils";
-import { sendLanGroupCommand } from "../client/hooks";
+import { RequestDecision } from "../ai/RequestDecision";
+import { sendLanGroupCommand, usePendingAiRequest } from "../client/hooks";
 import { LanGroupImageGrid } from "../shell/LanGroupImages";
 import { ProjectTag } from "../shell/projectBits";
 import {
@@ -262,12 +264,19 @@ function SourceMessage({
 function AiWork({ task, heading }: { readonly task: LanGroupTask; readonly heading?: ReactNode }) {
   const gt = useGT();
   const progress = task.progress;
+  const pending = usePendingAiRequest(isAiWork(task) ? lanGroupJobId(task.id, task.round) : null);
   if (!isAiWork(task)) return null;
   return (
     <section className="mt-4 flex flex-col gap-1.5">
       {heading ?? (
         <h3 className="text-xs font-medium text-muted-foreground">{gt("What the AI did")}</h3>
       )}
+      {pending !== null ? (
+        <RequestDecision
+          request={pending}
+          note={gt("{name} asked your AI for this.", { name: pending.job.requestedBy.name })}
+        />
+      ) : null}
       {progress === null ? (
         <p className="text-xs text-muted-foreground">{gt("The AI has not started yet.")}</p>
       ) : (
@@ -347,9 +356,8 @@ function TaskActions({
       setReason("");
     } catch (error) {
       setFailure(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
   };
 
   if (action === null && shownOutcome === null && blockedBy.length === 0) return null;

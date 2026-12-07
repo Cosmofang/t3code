@@ -1,8 +1,6 @@
 import type {
   LanGroupAiRequest,
-  ProjectId,
   LanGroupAiRequestStatus,
-  LanGroupJobDecision,
   LanGroupPersonalAiSettings,
   LanGroupPersonalAiState,
 } from "@t3tools/contracts";
@@ -13,19 +11,12 @@ import { useState } from "react";
 import { SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { WorkspacePageContainer } from "../../components/WorkspacePageContainer";
 import { Badge } from "../../components/ui/badge";
-import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import { toastManager } from "../../components/ui/toast";
 import { getLanGroupClient, usePersonalAiState } from "../client/hooks";
 import { ProjectChecklist, ProjectTag, useLocalProjects } from "../shell/projectBits";
+import { RequestDecision } from "./RequestDecision";
 import {
   createSettingsSaver,
   isAutoAccepted,
@@ -223,91 +214,9 @@ function RequestHeading({ request }: { readonly request: LanGroupAiRequest }) {
   );
 }
 
-/**
- * The project an accepted request will work in: what it asks for, which the person can change to
- * any project on this computer before accepting.
- */
-function RequestProjectPicker({
-  request,
-  value,
-  onChange,
-  disabled,
-}: {
-  readonly request: LanGroupAiRequest;
-  readonly value: ProjectId | null;
-  readonly onChange: (projectId: ProjectId) => void;
-  readonly disabled: boolean;
-}) {
-  const gt = useGT();
-  const projects = useLocalProjects();
-  const asked = request.project;
-  const titles = new Map<string, string>(projects.map((project) => [project.id, project.title]));
-  if (asked !== null && !titles.has(asked.id)) titles.set(asked.id, asked.label);
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      <span>{gt("Works in", { $context: "the project an AI request will work in" })}</span>
-      <Select
-        value={value}
-        disabled={disabled}
-        onValueChange={(next) => {
-          if (next !== null) onChange(next as ProjectId);
-        }}
-      >
-        <SelectTrigger
-          size="compact"
-          className="w-auto max-w-64 min-w-36"
-          aria-label={gt("Project for this request")}
-        >
-          <SelectValue>
-            {(current: string | null) =>
-              current === null ? gt("Choose a project") : (titles.get(current) ?? current)
-            }
-          </SelectValue>
-        </SelectTrigger>
-        <SelectPopup align="start" alignItemWithTrigger={false}>
-          {asked !== null && !projects.some((project) => project.id === asked.id) ? (
-            <SelectItem value={asked.id}>{asked.label}</SelectItem>
-          ) : null}
-          {projects.map((project) => (
-            <SelectItem key={project.id} value={project.id}>
-              {project.title}
-            </SelectItem>
-          ))}
-        </SelectPopup>
-      </Select>
-      {asked !== null && value !== null && value !== asked.id ? (
-        <span>{gt("They asked for {project}", { project: asked.label })}</span>
-      ) : null}
-    </div>
-  );
-}
-
 function PendingRequest({ request }: { readonly request: LanGroupAiRequest }) {
   const gt = useGT();
   const { job } = request;
-  const [sending, setSending] = useState<LanGroupJobDecision | null>(null);
-  const [projectId, setProjectId] = useState<ProjectId | null>(null);
-  const chosen = projectId ?? request.project?.id ?? null;
-  const decide = async (decision: LanGroupJobDecision) => {
-    setSending(decision);
-    try {
-      await getLanGroupClient().decidePersonalAi({
-        jobId: job.id,
-        decision,
-        ...(decision === "accept" && projectId !== null && projectId !== request.project?.id
-          ? { projectId }
-          : {}),
-      });
-    } catch (error) {
-      toastManager.add({
-        type: "error",
-        title: gt("Could not answer the request"),
-        description: errorDescription(error),
-      });
-    } finally {
-      setSending(null);
-    }
-  };
   return (
     <article className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-border/60 bg-card p-4">
       <div className="flex min-w-0 items-start justify-between gap-3">
@@ -349,30 +258,10 @@ function PendingRequest({ request }: { readonly request: LanGroupAiRequest }) {
           </T>
         </p>
       )}
-      <RequestProjectPicker
+      <RequestDecision
         request={request}
-        value={chosen}
-        onChange={setProjectId}
-        disabled={sending !== null}
+        note={gt("{name}'s requests need your yes or no.", { name: job.requestedBy.name })}
       />
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <span className="text-xs text-muted-foreground">
-          {gt("{name}'s requests need your yes or no.", { name: job.requestedBy.name })}
-        </span>
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={sending !== null}
-            onClick={() => void decide("decline")}
-          >
-            <T>Decline</T>
-          </Button>
-          <Button size="sm" disabled={sending !== null} onClick={() => void decide("accept")}>
-            <T>Accept</T>
-          </Button>
-        </div>
-      </div>
     </article>
   );
 }
