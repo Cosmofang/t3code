@@ -1,6 +1,7 @@
 import type { ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 
+import { LanGroupBoardPanelTabs } from "../../lanGroup/ai/LanGroupThreadTaskPanel";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { BoardView } from "./BoardView";
@@ -23,11 +24,16 @@ export function BoardPanel({
   };
   return (
     <div className="flex h-full min-h-0 flex-col" data-board-panel>
-      <BoardView
-        layout="panel"
-        thread={threadRef}
-        threadProjectId={projectId}
-        onOpenThread={openThread}
+      <LanGroupBoardPanelTabs
+        threadRef={threadRef}
+        board={
+          <BoardView
+            layout="panel"
+            thread={threadRef}
+            threadProjectId={projectId}
+            onOpenThread={openThread}
+          />
+        }
       />
     </div>
   );
