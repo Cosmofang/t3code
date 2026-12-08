@@ -559,9 +559,17 @@ export function createFakeLanGroupClient(
         }
         return {};
       }
-      case "task.complete":
-        updateTask(command.taskId, { column: "done", completedAt: now() });
+      case "task.complete": {
+        // Work someone accepts waits for its review.
+        const reviewed = state.tasks.some(
+          (t) => t.kind === "review" && t.archivedAt == null && t.reviews.includes(command.taskId),
+        );
+        updateTask(
+          command.taskId,
+          reviewed ? { column: "review" } : { column: "done", completedAt: now() },
+        );
         return {};
+      }
       case "review.pass": {
         const review = state.tasks.find((t) => t.id === command.taskId);
         updateTask(command.taskId, { column: "done", completedAt: now() });
@@ -570,12 +578,12 @@ export function createFakeLanGroupClient(
         return {};
       }
       case "review.return": {
-        // As the host does it: the AI's work starts its next round from todo with the reason,
-        // and the review waits in todo until that round is done.
+        // As the host does it: the work starts its next round from todo with the reason, and the
+        // review waits in todo until that round is done.
         const review = state.tasks.find((t) => t.id === command.taskId);
         for (const id of review?.reviews ?? []) {
           const reviewed = state.tasks.find((t) => t.id === id);
-          if (reviewed === undefined || reviewed.assignee.type === "member") continue;
+          if (reviewed === undefined) continue;
           updateTask(id, {
             column: "todo",
             round: reviewed.round + 1,
@@ -625,20 +633,28 @@ export function createFakeLanGroupClient(
         });
         return { attachmentId: id };
       }
-      case "task.create":
-        return {
-          taskIds: [
-            addTask({
-              title: command.title,
-              details: command.details,
-              acceptanceCriteria: command.acceptanceCriteria,
-              kind: "work",
-              assignee: command.assignee,
-              waitsOn: command.waitsOn,
-              attachments: filesOf(command.attachmentIds),
-            }),
-          ],
-        };
+      case "task.create": {
+        const workId = addTask({
+          title: command.title,
+          details: command.details,
+          acceptanceCriteria: command.acceptanceCriteria,
+          kind: "work",
+          assignee: command.assignee,
+          waitsOn: command.waitsOn,
+          attachments: filesOf(command.attachmentIds),
+        });
+        if (command.reviewer === undefined) return { taskIds: [workId] };
+        const reviewId = addTask({
+          title: command.title,
+          details: command.details,
+          acceptanceCriteria: command.acceptanceCriteria,
+          kind: "review",
+          assignee: command.reviewer,
+          waitsOn: [],
+          reviews: [workId],
+        });
+        return { taskIds: [workId, reviewId] };
+      }
       case "task.update": {
         const { type: _type, taskId, ...fields } = command;
         updateTask(taskId, {

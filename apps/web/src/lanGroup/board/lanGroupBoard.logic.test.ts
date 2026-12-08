@@ -32,6 +32,7 @@ import {
   pullRequestNumber,
   myTurns,
   recentTasks,
+  settlesReviewInStead,
   sharedRequirement,
   taskNumbers,
   tasksByColumn,
@@ -170,8 +171,70 @@ describe("group board view", () => {
     expect(myTaskAction(board03[3]!, ZHANGSAN, byId)).toBeNull();
     expect(pendingWaitTitles(board03[3]!, byId)).toEqual([]);
     expect(canReturnReview(board03[3]!, byId)).toBe(true);
+    // A person's work goes back too; work taken off the board does not.
     const personReview = task({ ...board03[3]!, reviews: [T1], waitsOn: [T1] });
-    expect(canReturnReview(personReview, byId)).toBe(false);
+    expect(canReturnReview(personReview, byId)).toBe(true);
+    const removed = indexTasks(
+      board03.map((entry) =>
+        entry.id === T1 ? { ...entry, archivedAt: "2026-12-04T02:00:00Z" } : entry,
+      ),
+    );
+    expect(canReturnReview(personReview, removed)).toBe(false);
+  });
+
+  it("lets a review's requester or the owner settle it for its AI or a reviewer who left", () => {
+    const aiReview = {
+      ...board03[3]!,
+      assignee: { type: "group-ai" as const },
+      requestedBy: XIAOWANG,
+    };
+    const board = board03.map((entry) => (entry.id === T4 ? aiReview : entry));
+    const byId = indexTasks(board);
+    expect(settlesReviewInStead(aiReview, XIAOWANG, ZHANGSAN, byId, members)).toBe(true);
+    expect(settlesReviewInStead(aiReview, ZHANGSAN, ZHANGSAN, byId, members)).toBe(true);
+    expect(settlesReviewInStead(aiReview, LISI, ZHANGSAN, byId, members)).toBe(false);
+    const lisiReview = board03[3]!;
+    expect(settlesReviewInStead(lisiReview, ZHANGSAN, ZHANGSAN, indexTasks(board03), members)).toBe(
+      false,
+    );
+    const withoutLisi = members.filter((member) => member.id !== LISI);
+    expect(
+      settlesReviewInStead(lisiReview, ZHANGSAN, ZHANGSAN, indexTasks(board03), withoutLisi),
+    ).toBe(true);
+    // A review passed after its AI failed is not retried.
+    const failedThenPassed = { ...aiReview, column: "done" as const, progress: failedRound(0) };
+    expect(canRetry(failedThenPassed, ZHANGSAN, ZHANGSAN)).toBe(false);
+    expect(canRetry({ ...failedThenPassed, column: "review" }, ZHANGSAN, ZHANGSAN)).toBe(true);
+    expect(nextStep(aiReview, byId, ZHANGSAN)).toEqual({ kind: "ai-review" });
+    expect(nextStep(board[2]!, byId, ZHANGSAN)).toEqual({ kind: "ai-review" });
+    // Its AI ended the round without a verdict: its requester settles it.
+    const undecided = {
+      ...aiReview,
+      progress: { ...failedRound(0), stage: "awaiting-review" as const },
+    };
+    expect(nextStep(undecided, byId, ZHANGSAN)).toEqual({ kind: "review", reviewer: XIAOWANG });
+  });
+
+  it("waits for its review once a person delivered work someone accepts", () => {
+    const delivered = task({
+      id: "task-notes" as LanGroupTaskId,
+      title: "写发布说明",
+      kind: "work",
+      assignee: { type: "member", memberId: XIAOWANG },
+      column: "review",
+    });
+    const check = task({
+      id: "task-notes-check" as LanGroupTaskId,
+      title: "写发布说明",
+      kind: "review",
+      assignee: { type: "member", memberId: LISI },
+      reviews: [delivered.id],
+      column: "review",
+    });
+    const byId = indexTasks([delivered, check]);
+    expect(myTaskAction(delivered, XIAOWANG, byId)).toBeNull();
+    expect(myTaskAction(check, LISI, byId)).toBe("review");
+    expect(nextStep(delivered, byId, ZHANGSAN)).toEqual({ kind: "review", reviewer: LISI });
   });
 
   it("lets a person complete their own task once its waits are done", () => {

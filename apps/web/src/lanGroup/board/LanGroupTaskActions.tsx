@@ -41,11 +41,11 @@ import {
   canReturnReview,
   canTakeBack,
   indexTasks,
-  isAiWork,
   isMyAi,
   myTaskAction,
   pendingWaitTitles,
   reviewOf,
+  settlesReviewInStead,
   taskChangeAccess,
   waitingTitles,
 } from "./lanGroupBoard.logic";
@@ -87,14 +87,16 @@ export function LanGroupTaskActions({
   // Editing and deleting happen in the task detail.
   const changeAccess = onSelectTask === undefined ? null : taskChangeAccess(task, me, ownerId);
   const action = myTaskAction(task, me, byId);
-  // The review of AI work is acted on where the work is shown, too.
-  const linkedReview = isAiWork(task) ? reviewOf(task, byId) : null;
-  const review =
-    action === "review"
-      ? task
-      : linkedReview !== null && myTaskAction(linkedReview, me, byId) === "review"
-        ? linkedReview
-        : null;
+  const mayReview = (entry: LanGroupTask) =>
+    myTaskAction(entry, me, byId) === "review" ||
+    settlesReviewInStead(entry, me, ownerId, byId, members);
+  // The review of work is acted on where the work is shown, too.
+  const linkedReview = task.kind === "work" ? reviewOf(task, byId) : null;
+  const review = mayReview(task)
+    ? task
+    : linkedReview !== null && mayReview(linkedReview)
+      ? linkedReview
+      : null;
   const jobId = lanGroupJobId(task.id, task.round);
   const approval = isMyAi(task, me, ownerId) && pending.some((request) => request.job.id === jobId);
   const retry = canRetry(task, me, ownerId);
@@ -139,7 +141,7 @@ export function LanGroupTaskActions({
             disabled={saving}
             onClick={() =>
               void send(
-                { type: "review.pass", taskId: review.id },
+                { type: "review.pass", taskId: review.id, expectedRound: review.round },
                 gt("Passed. The task and the work it checked are done."),
               )
             }
@@ -168,13 +170,18 @@ export function LanGroupTaskActions({
             const text = reason.trim();
             if (text.length === 0) return;
             void send(
-              { type: "review.return", taskId: review.id, reason: text },
-              gt("Sent back. The AI gets your reason and starts its next round."),
+              {
+                type: "review.return",
+                taskId: review.id,
+                reason: text,
+                expectedRound: review.round,
+              },
+              gt("Sent back. Whoever did the work gets your reason for their next round."),
             );
           }}
         >
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            {gt("Why it goes back to the AI")}
+            {gt("Why it goes back")}
             <Textarea
               autoFocus
               required

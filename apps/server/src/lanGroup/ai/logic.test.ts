@@ -459,3 +459,34 @@ it("restates the task in the next round's message when it changed since the last
   assert.include(prompt, "空数据、中文表头、金额");
   assert.include(prompt, "- 三组测试都通过");
 });
+
+it("asks a review job for a verdict on the delivered work, not for changes", () => {
+  const review: LanGroupJob = {
+    ...JOB,
+    baseBranch: "t3/export-tests",
+    review: [
+      {
+        title: "补导出测试",
+        details: "",
+        acceptanceCriteria: ["测试都通过"],
+        prUrl: "https://example.invalid/pull/43",
+        branch: "t3/export-tests",
+        summary: "加了三组测试",
+      },
+    ],
+  };
+  const prompt = jobPrompt(review);
+  assert.include(prompt, "You are reviewing work");
+  assert.include(prompt, "- 测试都通过");
+  assert.include(prompt, "Pull request: https://example.invalid/pull/43");
+  assert.include(prompt, "What its author said they did: 加了三组测试");
+  assert.include(prompt, "This worktree starts from t3/export-tests");
+  assert.include(prompt, "`lan_group_review_verdict`");
+  assert.notInclude(prompt, "lan_group_delegate");
+  // The same criteria are not listed twice.
+  assert.notInclude(prompt, "Done when: 测试都通过");
+
+  const again = nextRoundPrompt({ ...review, round: 1, roundKind: "returned" }, review.task);
+  assert.include(again, "was fixed. Review it again.");
+  assert.include(again, "`lan_group_review_verdict`");
+});

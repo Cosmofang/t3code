@@ -216,7 +216,9 @@ describe("LanGroupBoardTab", () => {
     await send.click();
 
     await expect
-      .element(screen.getByText("Sent back. The AI gets your reason and starts its next round."))
+      .element(
+        screen.getByText("Sent back. Whoever did the work gets your reason for their next round."),
+      )
       .toBeVisible();
     // The AI's work and the review both go back to do; the AI gets the reason.
     const todo = page.getByRole("region", { name: "To do" });
@@ -243,7 +245,9 @@ describe("LanGroupBoardTab", () => {
     });
     await group.push({ type: "task.upserted", task: { ...group.task(REVIEW), column: "review" } });
     await expect.element(page.getByRole("button", { name: "Pass", exact: true })).toBeVisible();
-    expect(screen.container.textContent).not.toContain("Sent back. The AI gets your reason");
+    expect(screen.container.textContent).not.toContain(
+      "Sent back. Whoever did the work gets your reason",
+    );
     await page.getByRole("button", { name: "Send back with a reason…" }).click();
     await expect.element(page.getByRole("textbox")).toHaveValue("");
   });
@@ -280,6 +284,25 @@ describe("LanGroupBoardTab", () => {
       waitsOn: ["task-new-1"],
     });
     await expect.element(screen.getByRole("heading", { name: "通知财务" })).toBeVisible();
+  });
+
+  it("names who accepts a new task's work, never the one who does it", async () => {
+    using group = fakeGroup("zhangsan", false);
+    await page.viewport(1240, 860);
+    await using _screen = await render(<Board initial={null} />);
+
+    await page.getByRole("button", { name: "New task" }).click();
+    await page.getByRole("textbox", { name: "Title" }).fill("写发布说明");
+    await page.getByRole("combobox", { name: "Who accepts the work" }).click();
+    await expect.element(page.getByRole("option", { name: "Group AI" })).not.toBeInTheDocument();
+    await page.getByRole("option", { name: "李四", exact: true }).click();
+    await page.getByRole("button", { name: "Add task" }).click();
+    expect(group.sent[0]).toMatchObject({
+      type: "task.create",
+      title: "写发布说明",
+      assignee: { type: "group-ai" },
+      reviewer: { type: "member", memberId: "member-lisi" },
+    });
   });
 
   it("shows why an AI's round failed and lets its requester retry it", async () => {
