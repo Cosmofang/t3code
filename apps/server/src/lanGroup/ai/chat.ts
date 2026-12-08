@@ -26,7 +26,7 @@ const GENERATE_TIMEOUT = Duration.seconds(90);
 
 /**
  * The group AI in the chat, on the host: answers a person who @-ed it from the group's whole
- * history and board, with a task draft when they asked for a plan. The work a message hands out
+ * history and board, with a task draft when they asked for work or a plan. The work a message hands out
  * goes to `mentionTasks.ts`.
  */
 export const makeChat = Effect.gen(function* () {

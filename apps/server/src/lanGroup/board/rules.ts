@@ -271,7 +271,7 @@ export function mergeLateProgress(
 /** Why a draft cannot go onto the board, or null when it can. */
 export function draftProblem(
   tasks: ReadonlyArray<LanGroupDraftTask>,
-  memberIds: ReadonlySet<string>,
+  members: ReadonlyArray<LanGroupMember>,
 ): string | null {
   if (tasks.length === 0) return "The draft has no tasks.";
   const byRef = new Map<string, LanGroupDraftTask>();
@@ -280,9 +280,8 @@ export function draftProblem(
     byRef.set(task.ref, task);
   }
   for (const task of tasks) {
-    if (task.assignee.type !== "group-ai" && !memberIds.has(task.assignee.memberId)) {
-      return `"${task.title}" goes to someone who is not in the group.`;
-    }
+    const problem = assigneeProblem(task.assignee, members);
+    if (problem !== null) return `"${task.title}": ${problem}`;
     if (task.kind === "review" && task.assignee.type !== "member") {
       return `The review "${task.title}" has to go to a person.`;
     }

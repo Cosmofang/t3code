@@ -307,6 +307,10 @@ it.layer(layer)("LanGroupBoard", (it) => {
       ]);
       assert.strictEqual(stranger.error.code, "invalid");
 
+      // ZHAO's AI is not offered to the group, so nothing would ever take this work.
+      const noAi = yield* attempt([work("a", { type: "member-ai", memberId: ZHAO })]);
+      assert.strictEqual(noAi.error.code, "invalid");
+
       assert.deepStrictEqual((yield* board.snapshot(groupId)).tasks, []);
       const notOwner = yield* Effect.flip(
         board.handleCommand(caller(groupId, LISI), {

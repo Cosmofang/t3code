@@ -300,11 +300,6 @@ const make = Effect.gen(function* () {
   const setRoundRequester = (taskId: LanGroupTaskId, memberId: LanGroupMemberId) =>
     sql`UPDATE lan_group_tasks SET round_requested_by = ${memberId} WHERE task_id = ${taskId}`;
 
-  const memberIds = (groupId: LanGroupId) =>
-    bus
-      .listMembers(groupId)
-      .pipe(Effect.map((members) => new Set<string>(members.map((member) => member.id))));
-
   const requireAssignable = Effect.fn("LanGroupBoard.requireAssignable")(function* (
     groupId: LanGroupId,
     assignee: LanGroupAssignee,
@@ -402,7 +397,7 @@ const make = Effect.gen(function* () {
     groupId: LanGroupId,
     draftId: LanGroupDraftId,
   ) {
-    const members = yield* memberIds(groupId);
+    const members = yield* bus.listMembers(groupId);
     yield* commit(groupId, (current, now) =>
       Effect.gen(function* () {
         const draft = yield* readDraft(groupId, draftId);
