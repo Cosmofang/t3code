@@ -89,6 +89,12 @@ export const LanGroupMemberName = TrimmedNonEmptyString.check(
   Schema.isMaxLength(LAN_GROUP_MEMBER_NAME_MAX_LENGTH),
 );
 
+/** A member's real name and job title, set by the member; both optional. */
+export const LAN_GROUP_MEMBER_PROFILE_FIELD_MAX_LENGTH = 40;
+export const LanGroupMemberProfileField = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(LAN_GROUP_MEMBER_PROFILE_FIELD_MAX_LENGTH),
+);
+
 export const LanGroupMemberRole = Schema.Literals(["owner", "member"]);
 export type LanGroupMemberRole = typeof LanGroupMemberRole.Type;
 /** desktop: a member's T3 server joined. browser: a person joined from a browser page. */
@@ -104,6 +110,9 @@ export const LanGroupMember = Schema.Struct({
   client: LanGroupMemberClient,
   online: Schema.Boolean,
   joinedAt: IsoDateTime,
+  /** Absent until the member fills them in. */
+  realName: Schema.optional(LanGroupMemberProfileField),
+  jobTitle: Schema.optional(LanGroupMemberProfileField),
   /** The member's own AI, when their T3 Code offers it to groups. Never for browser members. */
   ai: Schema.NullOr(Schema.Struct({ status: LanGroupAiStatus })),
 });
@@ -677,6 +686,12 @@ export const LanGroupCommand = Schema.Union([
   }),
   Schema.Struct({ type: Schema.Literal("invite.renew") }),
   Schema.Struct({ type: Schema.Literal("member.remove"), memberId: LanGroupMemberId }),
+  // Any member, about itself; null clears a field
+  Schema.Struct({
+    type: Schema.Literal("profile.set"),
+    realName: Schema.NullOr(LanGroupMemberProfileField),
+    jobTitle: Schema.NullOr(LanGroupMemberProfileField),
+  }),
   // The assignee of a person's work task, or the reviewer of a review task
   Schema.Struct({ type: Schema.Literal("task.complete"), taskId: LanGroupTaskId }),
   Schema.Struct({ type: Schema.Literal("review.pass"), taskId: LanGroupTaskId }),

@@ -28,6 +28,7 @@ import {
 } from "../../components/ui/select";
 import { Textarea } from "../../components/ui/textarea";
 import { sendLanGroupCommand } from "../client/hooks";
+import { profileLine } from "../shell/names";
 import { assigneeChoices, assigneeKey } from "./lanGroupBoard.logic";
 
 /**
@@ -74,10 +75,14 @@ export function LanGroupNewTaskDialog({
     if (choice.type === "group-ai") {
       return gt("Group AI", { $context: "the AI that belongs to a LAN group" });
     }
-    const name = snapshot.members.find((member) => member.id === choice.memberId)?.name ?? someone;
-    return choice.type === "member-ai"
-      ? gt("{name}'s AI", { name, $context: "a group member's own AI" })
-      : name;
+    const member = snapshot.members.find((entry) => entry.id === choice.memberId);
+    const name = member?.name ?? someone;
+    if (choice.type === "member-ai") {
+      return gt("{name}'s AI", { name, $context: "a group member's own AI" });
+    }
+    // Real name and job title tell apart people who share a display name.
+    const profile = member === undefined ? "" : profileLine(member);
+    return profile === "" ? name : `${name} (${profile})`;
   };
 
   const submit = async (event: FormEvent) => {

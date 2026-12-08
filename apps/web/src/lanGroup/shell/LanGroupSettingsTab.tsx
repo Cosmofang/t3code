@@ -1,12 +1,13 @@
-import type {
-  LanGroupCommand,
-  LanGroupId,
-  LanGroupMember,
-  LanGroupMemberId,
-  LanGroupPersonalAiGroupSettings,
-  LanGroupPersonalAiSettings,
-  LanGroupSnapshot,
-  ProjectId,
+import {
+  LAN_GROUP_MEMBER_PROFILE_FIELD_MAX_LENGTH,
+  type LanGroupCommand,
+  type LanGroupId,
+  type LanGroupMember,
+  type LanGroupMemberId,
+  type LanGroupPersonalAiGroupSettings,
+  type LanGroupPersonalAiSettings,
+  type LanGroupSnapshot,
+  type ProjectId,
 } from "@t3tools/contracts";
 import {
   BellIcon,
@@ -14,6 +15,7 @@ import {
   CheckIcon,
   CopyIcon,
   LinkIcon,
+  IdCardIcon,
   LogOutIcon,
   UserRoundCogIcon,
   UsersIcon,
@@ -57,7 +59,7 @@ import { useGroupAis } from "./LanGroupMembersPanel";
 import type { LanGroupSurface } from "./LanGroupView";
 import { MemberMark, PresenceLabel } from "./memberBits";
 import { useMentionsOnly } from "./mentionsOnly";
-import { memberAiName, memberName } from "./names";
+import { memberAiName, memberName, profileLine } from "./names";
 
 const sameMembers = (a: ReadonlyArray<LanGroupMemberId>, b: ReadonlyArray<LanGroupMemberId>) =>
   a.length === b.length && a.every((id) => b.includes(id));
@@ -254,6 +256,85 @@ function InviteRows({ groupId, snapshot }: { groupId: LanGroupId; snapshot: LanG
   );
 }
 
+/** My real name and job title in this group, and the user ID that tells me apart from others. */
+function MyProfileRows({ groupId, me }: { groupId: LanGroupId; me: LanGroupMember }) {
+  const gt = useGT();
+  // null: not edited, so the field follows what the host last sent. A draft the host now has
+  // goes back to null without waiting on the save, so the fields never jump back.
+  const [realNameDraft, setRealName] = useState<string | null>(null);
+  const [jobTitleDraft, setJobTitle] = useState<string | null>(null);
+  if (realNameDraft !== null && realNameDraft === (me.realName ?? "")) setRealName(null);
+  if (jobTitleDraft !== null && jobTitleDraft === (me.jobTitle ?? "")) setJobTitle(null);
+  const realName = realNameDraft ?? me.realName ?? "";
+  const jobTitle = jobTitleDraft ?? me.jobTitle ?? "";
+  const [saving, setSaving] = useState(false);
+  const { copyToClipboard, isCopied } = useCopyToClipboard();
+  const changed =
+    realName.trim() !== (me.realName ?? "") || jobTitle.trim() !== (me.jobTitle ?? "");
+  const save = async () => {
+    setSaving(true);
+    try {
+      await sendLanGroupCommand(groupId, {
+        type: "profile.set",
+        realName: realName.trim() || null,
+        jobTitle: jobTitle.trim() || null,
+      });
+    } catch (error) {
+      toastLanGroupFailure(gt("Could not save your profile"), error);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <>
+      <Row
+        title={gt("User ID")}
+        description={gt(
+          "Your ID in this group. It never changes, even when your name does, and tasks are assigned to it.",
+        )}
+        control={
+          <>
+            <code className="text-xs text-muted-foreground">{me.id}</code>
+            <Button size="xs" variant="outline" onClick={() => copyToClipboard(me.id, undefined)}>
+              {isCopied ? <CheckIcon /> : <CopyIcon />}
+              {isCopied ? gt("Copied") : gt("Copy", { $context: "button, copies the user ID" })}
+            </Button>
+          </>
+        }
+      />
+      <form
+        className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <Input
+          aria-label={gt("Real name")}
+          placeholder={gt("Real name")}
+          className="min-w-0 flex-1"
+          maxLength={LAN_GROUP_MEMBER_PROFILE_FIELD_MAX_LENGTH}
+          disabled={saving}
+          value={realName}
+          onChange={(event) => setRealName(event.currentTarget.value)}
+        />
+        <Input
+          aria-label={gt("Job title")}
+          placeholder={gt("Job title")}
+          className="min-w-0 flex-1"
+          maxLength={LAN_GROUP_MEMBER_PROFILE_FIELD_MAX_LENGTH}
+          disabled={saving}
+          value={jobTitle}
+          onChange={(event) => setJobTitle(event.currentTarget.value)}
+        />
+        <Button type="submit" size="sm" disabled={!changed || saving}>
+          <T context="button, saves the member's real name and job title">Save</T>
+        </Button>
+      </form>
+    </>
+  );
+}
+
 function MemberRows({ groupId, snapshot }: { groupId: LanGroupId; snapshot: LanGroupSnapshot }) {
   const gt = useGT();
   const isOwner = snapshot.me === snapshot.group.ownerMemberId;
@@ -274,7 +355,12 @@ function MemberRows({ groupId, snapshot }: { groupId: LanGroupId; snapshot: LanG
       {snapshot.members.map((member) => (
         <div key={member.id} className="flex min-h-12 items-center gap-2.5 px-4 py-2 text-sm">
           <MemberMark name={member.name} />
-          <span className="min-w-0 truncate font-medium">{member.name}</span>
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate font-medium">{member.name}</span>
+            {profileLine(member) ? (
+              <span className="truncate text-xs text-muted-foreground">{profileLine(member)}</span>
+            ) : null}
+          </span>
           <span className="shrink-0 text-xs text-muted-foreground">
             {member.id === snapshot.group.ownerMemberId
               ? gt("Owner", { $context: "the person who hosts a LAN group" })
@@ -693,12 +779,18 @@ export function LanGroupSettingsTab({
   const gt = useGT();
   const isOwner = snapshot.me === snapshot.group.ownerMemberId;
   const memberCount = snapshot.members.length;
+  const me = snapshot.members.find((member) => member.id === snapshot.me);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
       <WorkspacePageContainer className="gap-8">
         <Section title={gt("Invite people")} icon={<LinkIcon />}>
           <InviteRows groupId={groupId} snapshot={snapshot} />
         </Section>
+        {me ? (
+          <Section title={gt("My profile")} icon={<IdCardIcon />}>
+            <MyProfileRows groupId={groupId} me={me} />
+          </Section>
+        ) : null}
         <Section
           title={gt("{count, plural, =1 {Members · 1 person} other {Members · {count} people}}", {
             count: memberCount,

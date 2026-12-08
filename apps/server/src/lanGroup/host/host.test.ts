@@ -852,6 +852,54 @@ it.live("a repeated request id answers with the first result and runs once", () 
   ),
 );
 
+it.live("a member sets and clears its own real name and job title, and everyone sees them", () =>
+  withNodes(({ host, member, groupId, invite, origin }) =>
+    Effect.gen(function* () {
+      yield* joinMember(member, invite);
+      const memberId = LanGroupMemberId.make((yield* memberCredential(member, groupId)).member_id);
+      const hostItems = yield* collect(host.client.subscribe({ groupId }));
+      const profileOf = (id: LanGroupMemberId) =>
+        host.bus.listMembers(groupId).pipe(
+          Effect.map((members) => {
+            const found = members.find((m) => m.id === id);
+            return { realName: found?.realName, jobTitle: found?.jobTitle };
+          }),
+        );
+
+      yield* send(member, groupId, { type: "profile.set", realName: "李四", jobTitle: "测试" });
+      const seen = yield* waitFor(
+        hostItems,
+        "the member's profile",
+        (item) =>
+          item.type === "event" &&
+          item.envelope.event.type === "member.upserted" &&
+          item.envelope.event.member.jobTitle === "测试",
+      );
+      assert(seen.type === "event" && seen.envelope.event.type === "member.upserted");
+      expect(seen.envelope.event.member).toMatchObject({ id: memberId, realName: "李四" });
+      expect(yield* profileOf(memberId)).toEqual({ realName: "李四", jobTitle: "测试" });
+
+      // The host checks the fields itself, whatever a client sends.
+      const { credential } = yield* memberCredential(member, groupId);
+      const tooLong = yield* raw(`${origin}${LAN_GROUP_HOST_PREFIX}/command`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${credential}` },
+        body: toJson({
+          requestId: "too-long",
+          command: { type: "profile.set", realName: "x".repeat(41), jobTitle: null },
+        }),
+      });
+      expect(tooLong.status).toBe(400);
+      expect(yield* profileOf(memberId)).toEqual({ realName: "李四", jobTitle: "测试" });
+
+      yield* send(member, groupId, { type: "profile.set", realName: "李四", jobTitle: null });
+      expect(yield* profileOf(memberId)).toEqual({ realName: "李四", jobTitle: undefined });
+      const owner = yield* host.bus.ownerMemberId(groupId);
+      expect(yield* profileOf(owner)).toEqual({ realName: undefined, jobTitle: undefined });
+    }),
+  ),
+);
+
 it.live("a renewed invite stops the old link, and a link works for several people", () =>
   withNodes(({ host, member, groupId, invite, origin }) =>
     Effect.gen(function* () {
