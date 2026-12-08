@@ -8,7 +8,6 @@ import type {
   LanGroupMemberId,
   LanGroupMessageId,
   LanGroupAssignee,
-  LanGroupProjectRef,
   LanGroupTask,
   LanGroupTaskId,
   LanGroupTaskProgress,
@@ -72,8 +71,6 @@ export class LanGroupBoard extends Context.Service<
         readonly assignee: LanGroupAssignee;
         readonly requestedBy: LanGroupMemberId;
         readonly sourceMessageId: LanGroupMessageId | null;
-        /** An AI task's project, as the message picked it; absent or null uses the default. */
-        readonly project?: LanGroupProjectRef | null;
       },
     ) => Effect.Effect<LanGroupTask, LanGroupError>;
     readonly getTask: (
@@ -86,14 +83,12 @@ export class LanGroupBoard extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<LanGroupTask>, LanGroupError>;
     /**
      * Records what the AI reported for the task's current round and moves its column; a report
-     * for an older round is ignored. `project`, when given, is the project the round works in.
-     * Returns the task as it is now.
+     * for an older round is ignored. Returns the task as it is now.
      */
     readonly applyProgress: (
       groupId: LanGroupId,
       taskId: LanGroupTaskId,
       progress: LanGroupTaskProgress,
-      project?: LanGroupProjectRef,
     ) => Effect.Effect<LanGroupTask, LanGroupError>;
   }
 >()("t3/lanGroup/ports/LanGroupBoard") {}

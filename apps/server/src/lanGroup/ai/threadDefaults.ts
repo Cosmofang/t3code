@@ -26,8 +26,6 @@ export class LanGroupAiThreadDefaults extends Context.Service<
       projectId: ProjectId,
       baseBranch: string | null,
     ) => Effect.Effect<LanGroupJobLaunchDefaults, LanGroupError>;
-    /** The project's name on this machine, or null when it is not here. */
-    readonly projectTitle: (projectId: ProjectId) => Effect.Effect<string | null>;
   }
 >()("t3/lanGroup/ai/threadDefaults/LanGroupAiThreadDefaults") {}
 
@@ -95,15 +93,6 @@ export const layer = Layer.effect(
       } satisfies LanGroupJobLaunchDefaults;
     });
 
-    const projectTitle = Effect.fn("LanGroupAiThreadDefaults.projectTitle")(function* (
-      projectId: ProjectId,
-    ) {
-      const project = yield* projects.getById(projectId).pipe(Effect.option);
-      return project._tag === "Some" && Option.isSome(project.value)
-        ? project.value.value.title
-        : null;
-    });
-
-    return LanGroupAiThreadDefaults.of({ forProject, projectTitle });
+    return LanGroupAiThreadDefaults.of({ forProject });
   }),
 );

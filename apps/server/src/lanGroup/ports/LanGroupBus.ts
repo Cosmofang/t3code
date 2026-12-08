@@ -1,7 +1,5 @@
 import type {
   LanGroupActor,
-  LanGroupAiProject,
-  LanGroupAttachment,
   LanGroupError,
   LanGroupEvent,
   LanGroupId,
@@ -12,7 +10,6 @@ import type {
   LanGroupMessage,
   LanGroupMessageCard,
   LanGroupMessageId,
-  LanGroupProjectRef,
   ProjectId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -29,8 +26,6 @@ export interface LanGroupPostMessageInput {
   readonly mentions?: ReadonlyArray<LanGroupMention>;
   readonly replyTo?: LanGroupMessageId | null;
   readonly card?: LanGroupMessageCard | null;
-  readonly attachments?: ReadonlyArray<LanGroupAttachment>;
-  readonly aiProjects?: ReadonlyArray<LanGroupAiProject>;
 }
 
 export class LanGroupBus extends Context.Service<
@@ -38,14 +33,10 @@ export class LanGroupBus extends Context.Service<
   {
     readonly isHosted: (groupId: LanGroupId) => Effect.Effect<boolean>;
     readonly getGroup: (groupId: LanGroupId) => Effect.Effect<LanGroupInfo, LanGroupError>;
-    /** The group AI's default host project; null until the owner picks one. */
+    /** The host project the group AI works in; null until the owner picks one. */
     readonly getGroupAiProjectId: (
       groupId: LanGroupId,
     ) => Effect.Effect<ProjectId | null, LanGroupError>;
-    /** The host projects the owner opened to the group AI, the default first. */
-    readonly getGroupAiProjects: (
-      groupId: LanGroupId,
-    ) => Effect.Effect<ReadonlyArray<LanGroupProjectRef>, LanGroupError>;
     readonly listMembers: (
       groupId: LanGroupId,
     ) => Effect.Effect<ReadonlyArray<LanGroupMember>, LanGroupError>;

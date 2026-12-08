@@ -130,7 +130,6 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
       },
       returnReason: task.returnReason,
       baseBranch: baseBranchOf(task, tasks),
-      project: task.project,
       offeredAt: at,
     };
     // One card per task, whatever the round; it follows the task from then on.
@@ -232,7 +231,7 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
       screenshots: previous?.screenshots ?? [],
       updatedAt: at,
     };
-    yield* board.applyProgress(caller.groupId, task.id, progress, report.project);
+    yield* board.applyProgress(caller.groupId, task.id, progress);
     yield* sql`
           UPDATE lan_group_job_offers
           SET stage = ${report.stage}, report_seq = ${report.seq ?? row.report_seq},

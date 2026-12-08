@@ -18,7 +18,7 @@ const member = (id: string, name: string, ai: boolean): LanGroupMember => ({
   client: "desktop",
   online: true,
   joinedAt: "2026-12-04T00:00:00.000Z",
-  ai: ai ? { status: "idle", projects: [] } : null,
+  ai: ai ? { status: "idle" } : null,
 });
 
 const LI = "li" as LanGroupMemberId;
