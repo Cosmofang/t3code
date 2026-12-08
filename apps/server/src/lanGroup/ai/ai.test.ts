@@ -154,6 +154,8 @@ interface FakeRun {
   status: string;
   readonly userMessageId: string;
   readonly manualContinuationOfRunId?: string;
+  startedAt?: null;
+  workspacePreparation?: { readonly type: "worktree" };
 }
 
 /** The ports and orchestration services the AI line uses, as in-memory fakes. */
@@ -763,6 +765,35 @@ it.effect("continues a returned task in the thread of its last round", () =>
         summary: null,
         seq: 2,
       });
+    }),
+  ),
+);
+
+it.effect("retries a round in a new thread when the last one never got its worktree", () =>
+  run(({ world }) =>
+    Effect.gen(function* () {
+      const ai = yield* buildAi;
+      yield* ai.personal.update({
+        enabled: true,
+        projectId: PROJECT,
+        autoAcceptFrom: [
+          { groupId: GROUP, memberId: OWNER, name: "张三", groupName: "导出改造小组" },
+        ],
+      });
+      yield* ai.jobs.receive(GROUP, { type: "job.offered", job: jobFor() });
+      yield* ai.drain;
+      world.shells.set("thread-1", { ...world.shells.get("thread-1")!, worktreePath: null });
+      const failed = world.runs.get("thread-1")![0]!;
+      failed.status = "failed";
+      failed.startedAt = null;
+      failed.workspacePreparation = { type: "worktree" };
+
+      const retried = jobFor({ round: 1, roundKind: "retry" });
+      yield* ai.jobs.receive(GROUP, { type: "job.offered", job: retried });
+      yield* ai.drain;
+      assert.strictEqual(world.followUps.length, 0);
+      assert.strictEqual(world.launches.length, 2);
+      assert.strictEqual(world.launches[1]?.commandId, `command:lan-group-job:${retried.id}`);
     }),
   ),
 );
