@@ -409,7 +409,7 @@ const make = Effect.gen(function* () {
     groupId: LanGroupId,
     draftId: LanGroupDraftId,
   ) {
-    const members = yield* memberIds(groupId);
+    const members = yield* bus.listMembers(groupId);
     yield* commit(groupId, (current, now) =>
       Effect.gen(function* () {
         const draft = yield* readDraft(groupId, draftId);

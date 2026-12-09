@@ -60,6 +60,7 @@ const PERMISSIONS: { readonly [Type in LanGroupCommandType]: Rule } = {
   "group.update": "owner",
   "invite.renew": "owner",
   "member.remove": "owner, or the member itself",
+  "profile.set": "any member",
   "task.complete": "the task's person",
   // The board checks the reviewer: its person, or for an AI's review its requester or the owner.
   "review.pass": "any member",
@@ -94,6 +95,7 @@ const OWN_WRITES: ReadonlySet<LanGroupCommandType> = new Set<LanGroupCommandType
   "group.update",
   "invite.renew",
   "member.remove",
+  "profile.set",
   "ai.presence",
   "attachment.upload",
 ]);
@@ -417,6 +419,9 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
         yield* store.removeMember(groupId, command.memberId, "removed");
         return { result: {} };
       }
+      case "profile.set":
+        yield* store.setProfile(groupId, memberId, command.realName, command.jobTitle);
+        return { result: {} };
       case "ai.presence":
         yield* store.setAiPresence(groupId, memberId, command.offered, command.status);
         return { result: {} };

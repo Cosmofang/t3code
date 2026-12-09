@@ -21,6 +21,11 @@ export function memberName(
   );
 }
 
+/** Real name and job title, as one line under a member's name. */
+export function profileLine(member: LanGroupMember): string {
+  return [member.realName, member.jobTitle].filter(Boolean).join(" · ");
+}
+
 export function groupAiName(resolve: MessageResolver = m): string {
   return resolve(msg("Group AI", { $context: "the AI that belongs to a LAN group" }));
 }

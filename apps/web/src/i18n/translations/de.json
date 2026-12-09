@@ -14079,5 +14079,13 @@
   "f3349922f8c65fa1": "AI working",
   "b9ee906d9d85fce1": "Running for {time}",
   "fcb97fd544370f8f": "part of {title}",
-  "d753ddc64e714a85": "Could not send the task to the requirement thread"
+  "d753ddc64e714a85": "Could not send the task to the requirement thread",
+  "36b071751c997daf": "Dein Profil konnte nicht gespeichert werden",
+  "5bae015bb41b15c0": "Benutzer-ID",
+  "96cec34051fa9674": "Deine ID in dieser Gruppe. Sie ändert sich nie, auch wenn sich dein Name ändert, und Aufgaben werden ihr zugewiesen.",
+  "6288b3d1532f064b": "Kopieren",
+  "4caec01445787ff6": "Echter Name",
+  "1574f6f92542e85c": "Position",
+  "d877c7f8875c1711": "Mein Profil",
+  "d27a8741f1f51351": "Speichern"
 }

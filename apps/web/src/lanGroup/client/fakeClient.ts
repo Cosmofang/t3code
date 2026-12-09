@@ -398,6 +398,12 @@ export function createFakeLanGroupClient(
       case "member.removed":
         state = { ...state, members: state.members.filter((m) => m.id !== event.memberId) };
         break;
+      case "member.upserted":
+        state = {
+          ...state,
+          members: state.members.map((m) => (m.id === event.member.id ? event.member : m)),
+        };
+        break;
       case "job-request.upserted": {
         const key = (r: { readonly jobId: string; readonly requestId: string }) =>
           `${r.jobId}/${r.requestId}`;
@@ -744,6 +750,20 @@ export function createFakeLanGroupClient(
       case "member.remove":
         emit({ type: "member.removed", memberId: command.memberId });
         return {};
+      case "profile.set": {
+        const mine = state.members.find((member) => member.id === me);
+        if (mine === undefined) return {};
+        const { realName: _realName, jobTitle: _jobTitle, ...rest } = mine;
+        emit({
+          type: "member.upserted",
+          member: {
+            ...rest,
+            ...(command.realName === null ? {} : { realName: command.realName }),
+            ...(command.jobTitle === null ? {} : { jobTitle: command.jobTitle }),
+          },
+        });
+        return {};
+      }
       default:
         return {};
     }

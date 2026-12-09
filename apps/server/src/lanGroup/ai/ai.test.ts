@@ -154,6 +154,8 @@ interface FakeRun {
   status: string;
   readonly userMessageId: string;
   readonly manualContinuationOfRunId?: string;
+  startedAt?: null;
+  workspacePreparation?: { readonly type: "worktree" };
 }
 
 /** The ports and orchestration services the AI line uses, as in-memory fakes. */
@@ -767,6 +769,35 @@ it.effect("continues a returned task in the thread of its last round", () =>
   ),
 );
 
+it.effect("retries a round in a new thread when the last one never got its worktree", () =>
+  run(({ world }) =>
+    Effect.gen(function* () {
+      const ai = yield* buildAi;
+      yield* ai.personal.update({
+        enabled: true,
+        projectId: PROJECT,
+        autoAcceptFrom: [
+          { groupId: GROUP, memberId: OWNER, name: "张三", groupName: "导出改造小组" },
+        ],
+      });
+      yield* ai.jobs.receive(GROUP, { type: "job.offered", job: jobFor() });
+      yield* ai.drain;
+      world.shells.set("thread-1", { ...world.shells.get("thread-1")!, worktreePath: null });
+      const failed = world.runs.get("thread-1")![0]!;
+      failed.status = "failed";
+      failed.startedAt = null;
+      failed.workspacePreparation = { type: "worktree" };
+
+      const retried = jobFor({ round: 1, roundKind: "retry" });
+      yield* ai.jobs.receive(GROUP, { type: "job.offered", job: retried });
+      yield* ai.drain;
+      assert.strictEqual(world.followUps.length, 0);
+      assert.strictEqual(world.launches.length, 2);
+      assert.strictEqual(world.launches[1]?.commandId, `command:lan-group-job:${retried.id}`);
+    }),
+  ),
+);
+
 it.effect("offers each ready AI task once with one progress card, and records reports", () =>
   run(({ world, reports }) =>
     Effect.gen(function* () {
@@ -981,6 +1012,9 @@ it.effect("answers @group AI with a reply and a draft, and turns @someone's AI i
   run(({ world }) =>
     Effect.gen(function* () {
       const ai = yield* buildAi;
+      world.members = world.members.map((entry) =>
+        entry.id === XIAOWANG ? { ...entry, realName: "王小明", jobTitle: "测试" } : entry,
+      );
       world.modelAnswer = JSON.stringify({
         reply: "拆好了，请群主确认。",
         draft: {
@@ -1005,6 +1039,7 @@ it.effect("answers @group AI with a reply and a draft, and turns @someone's AI i
       yield* ai.drain;
       assert.include(world.prompts[0], "@群AI 把导出 Excel 拆成任务");
       assert.include(world.prompts[0], `李四 (id: ${LISI}, has their own AI)`);
+      assert.include(world.prompts[0], `小王 (id: ${XIAOWANG}, real name 王小明, job title 测试)`);
       const draft = world.drafts[0]!;
       assert.strictEqual(draft.requestedBy, OWNER);
       assert.strictEqual(draft.sourceMessageId, asked.id);

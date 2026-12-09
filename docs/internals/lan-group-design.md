@@ -5,7 +5,7 @@
 ## 1. 范围
 
 - 群放在群主自己的 T3 Code 上；侧边栏单独一栏“局域网协作”；群页面顶部切换 聊天 / 群看板 / 设置与邀请。
-- 群聊：回复、@人；被 @ 的人有未读数、@ 标记、消息高亮、系统通知。成员列表：人 在线/离线，AI 空闲/干活中/离线。
+- 群聊：回复、@人；被 @ 的人有未读数、@ 标记、消息高亮、系统通知。成员列表：人 在线/离线，AI 空闲/干活中/离线。每人可在“设置与邀请”里填自己的真实姓名和职位（都可留空），显示在名字下面，也写进群 AI 拆任务时看到的成员名单；成员的用户 ID 由群主随机生成、改名不变，任务和权限都按它认人。
 - 两种 AI：群 AI（群主电脑、群主账号）、某人的 AI（那人电脑、那人账号），同一套接单流程。AI 发的消息不叫醒别的 AI。
 - @群AI 拆任务 → 聊天里出任务草稿 → 群主确认后放上群看板。AI 干活在聊天里只有一张会更新的进度卡片：开工 → 开合并请求（带检查状态）→ 等验收。
 - 群看板沿用现有看板四列；卡片写交给谁、等哪个任务；验收是分给某个人的任务，在任务详情里“通过”或“退回并写原因”（原因交给干活的 AI）。
@@ -95,7 +95,7 @@
 
 浏览器请求用 `?group=<群号>` 指明是哪个群（Cookie 路径 `/lan-group/v1`，写请求和 WebSocket 的 Origin 必须是 `https://<Host>`）；出错返回 `{ code, message }`，凭证无效或已被移出返回 401 `unauthorized`。
 
-**命令谁能发**（群主线在分发处检查，见 `host/dispatch.ts` 的权限表）：`message.send`、`read.mark` 所有成员；`draft.*`、`group.update`、`invite.renew` 只有群主；`member.remove` 群主可移出别人，成员可以移出自己（即退群），群主不能退出自己托管的群；`task.complete` 只有该任务交给的人；`review.pass/return` 只有验收任务交给的人，交给 AI 的验收、或验收人已退群的，由它的发起人或群主代为处理（看板检查；带上 `expectedRound` 时只认那一轮）；`job.review` 只有运行该验收 AI 的成员；`ai.presence`、`job.decide`、`job.report` 只有运行该 AI 的成员（群 AI 即群主）；`attachment.upload` 传聊天文件所有成员可用（受第 14 节的限额约束），传截图只有其 AI 正有进行中任务的成员（群 AI 即群主），防止占满群主磁盘。第二轮新增命令的权限见第 14 节。
+**命令谁能发**（群主线在分发处检查，见 `host/dispatch.ts` 的权限表）：`message.send`、`read.mark` 所有成员；`draft.*`、`group.update`、`invite.renew` 只有群主；`member.remove` 群主可移出别人，成员可以移出自己（即退群），`profile.set` 所有成员，只改自己的真实姓名和职位；群主不能退出自己托管的群；`task.complete` 只有该任务交给的人；`review.pass/return` 只有验收任务交给的人，交给 AI 的验收、或验收人已退群的，由它的发起人或群主代为处理（看板检查；带上 `expectedRound` 时只认那一轮）；`job.review` 只有运行该验收 AI 的成员；`ai.presence`、`job.decide`、`job.report` 只有运行该 AI 的成员（群 AI 即群主）；`attachment.upload` 传聊天文件所有成员可用（受第 14 节的限额约束），传截图只有其 AI 正有进行中任务的成员（群 AI 即群主），防止占满群主磁盘。第二轮新增命令的权限见第 14 节。
 
 **本机 RPC**（界面 ↔ 自己的 T3 服务端，`lanGroup.*`）：`list`（流）、`create`、`join`、`leave`、`subscribe`（流：快照 → 事件，另有 `connection` 状态）、`command`、`personalAi.subscribe`（流）、`personalAi.update`、`personalAi.decide`。
 
@@ -120,7 +120,7 @@
 5. **退回**：同一任务的新一轮到了，如果执行端已有它的会话，就把退回原因作为新消息发进原会话接着干，不另开会话。
 6. **AI 不叫醒 AI**：群主线只对作者是人的消息调用 `LanGroupAiChat.onHumanMessage`。
 7. **群 AI 聊天**：被 @群AI 时，用近期消息和成员表让模型返回 `{ reply, draft? }`（照 BoardBrief 的写法），回复以群 AI 身份发出；有草稿就 `createDraft` 并发草稿卡片。不需要群主同意，因为草稿本身要群主确认才开工。提示词里规则在前，聊天记录和本次请求各自用标记围起来并标明是数据、不是指令；草稿卡片在群主能确认时展开每个任务交给 AI 的详情和完成标准，群主确认前能看到全部内容。群 AI 只在内存里记最近 20 条消息，重启后清空。
-8. **@某人的 AI**：把这条消息直接变成一个交给那个 AI 的任务（`createTask`，`requestedBy` 为发消息的人），之后走同样的派活和规则。
+8. **@某人的 AI**：把这条消息直接变成一个交给那个 AI 的任务（`createTask`，`requestedBy` 为发消息的人），之后走同样的派活和规则。**2026-12-08 已改定：** 只在发消息的人发送前确认「派成任务」时才建任务，单单 @ 一下不建。规则和要改的代码见 `lan-group-mention-tasks.md`。
 
 ## 9. 网页结构（`apps/web/src/lanGroup/`）
 

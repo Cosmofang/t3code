@@ -14012,5 +14012,13 @@
   "f3349922f8c65fa1": "AI working",
   "b9ee906d9d85fce1": "Running for {time}",
   "fcb97fd544370f8f": "part of {title}",
-  "d753ddc64e714a85": "Could not send the task to the requirement thread"
+  "d753ddc64e714a85": "Could not send the task to the requirement thread",
+  "36b071751c997daf": "プロフィールを保存できませんでした",
+  "5bae015bb41b15c0": "ユーザー ID",
+  "96cec34051fa9674": "このグループでのあなたの ID です。名前を変えても変わらず、タスクはこの ID に割り当てられます。",
+  "6288b3d1532f064b": "コピー",
+  "4caec01445787ff6": "本名",
+  "1574f6f92542e85c": "役職",
+  "d877c7f8875c1711": "マイプロフィール",
+  "d27a8741f1f51351": "保存"
 }

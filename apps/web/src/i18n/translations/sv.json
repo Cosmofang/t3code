@@ -14084,5 +14084,13 @@
   "f3349922f8c65fa1": "AI working",
   "b9ee906d9d85fce1": "Running for {time}",
   "fcb97fd544370f8f": "part of {title}",
-  "d753ddc64e714a85": "Could not send the task to the requirement thread"
+  "d753ddc64e714a85": "Could not send the task to the requirement thread",
+  "36b071751c997daf": "Det gick inte att spara din profil",
+  "5bae015bb41b15c0": "Användar-ID",
+  "96cec34051fa9674": "Ditt ID i den här gruppen. Det ändras aldrig, även om ditt namn gör det, och uppgifter tilldelas det.",
+  "6288b3d1532f064b": "Kopiera",
+  "4caec01445787ff6": "Riktigt namn",
+  "1574f6f92542e85c": "Befattning",
+  "d877c7f8875c1711": "Min profil",
+  "d27a8741f1f51351": "Spara"
 }

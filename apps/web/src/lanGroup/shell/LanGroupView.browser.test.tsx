@@ -217,6 +217,33 @@ describe("LanGroupView", () => {
     await expect.element(memberScreen.getByText("张三, 李四")).toBeVisible();
     expect(memberScreen.getByRole("button", { name: /^Remove / }).elements()).toHaveLength(0);
   });
+
+  it("lets a member set and clear their real name and job title, shown under their name", async () => {
+    using member = fakeGroup("lisi");
+    await using screen = await render(<Group />);
+    await screen.getByRole("tab", { name: "Settings & invite" }).click();
+    await expect.element(screen.getByText(LISI)).toBeVisible();
+    const save = screen.getByRole("button", { name: "Save" });
+    await expect.element(save).toBeDisabled();
+
+    await screen.getByRole("textbox", { name: "Real name" }).fill("  李思思 ");
+    await screen.getByRole("textbox", { name: "Job title" }).fill("测试");
+    await save.click();
+    expect(member.calls("profile.set")).toEqual([
+      { type: "profile.set", realName: "李思思", jobTitle: "测试" },
+    ]);
+    await expect.element(screen.getByText("李思思 · 测试")).toBeVisible();
+    await expect.element(save).toBeDisabled();
+
+    await screen.getByRole("textbox", { name: "Job title" }).fill("");
+    await save.click();
+    expect(member.calls("profile.set").at(-1)).toEqual({
+      type: "profile.set",
+      realName: "李思思",
+      jobTitle: null,
+    });
+    await expect.element(screen.getByText("李思思", { exact: true })).toBeVisible();
+  });
 });
 
 describe("LanGroupBrowserAppPage", () => {
