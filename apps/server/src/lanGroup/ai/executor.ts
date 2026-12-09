@@ -443,6 +443,17 @@ export const makeExecutor = Effect.gen(function* () {
       .getThreadShell(ThreadId.make(row.thread_id))
       .pipe(Effect.orElseSucceed(() => null));
     if (shell === null || shell.deletedAt !== null || shell.archivedAt !== null) return null;
+    // A thread whose worktree was never made holds every message sent to it: start afresh.
+    if (shell.worktreePath === null) {
+      const { runs } = yield* threads.getThreadRecords(shell.id, ["runs"]);
+      const neverPrepared = runs.some(
+        (run) =>
+          (run.status === "failed" || run.status === "interrupted") &&
+          run.startedAt === null &&
+          run.workspacePreparation?.type === "worktree",
+      );
+      if (neverPrepared) return null;
+    }
     return { shell, job: yield* decodeJob(row) };
   });
 
