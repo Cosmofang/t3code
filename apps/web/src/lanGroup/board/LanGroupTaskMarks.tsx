@@ -140,6 +140,9 @@ export function NextStepNote({
           ? gt("Waiting for your review")
           : gt("Waiting for {name} to review it", { name: nameOf(step.reviewer) });
       break;
+    case "ai-review":
+      text = gt("Waiting for the AI's review");
+      break;
     case "person":
       text =
         step.memberId === me

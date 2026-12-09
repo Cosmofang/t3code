@@ -100,10 +100,13 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
     return reviewers[0] ?? task.requestedBy;
   });
 
-  /** The pushed branch of the AI work a task waited on; a review hands on what it checked. */
+  /**
+   * The pushed branch of the AI work a task waited on; a review hands on what it checked, and an
+   * AI's review starts from the work it checks.
+   */
   const baseBranchOf = (task: LanGroupTask, tasks: ReadonlyArray<LanGroupTask>) => {
     const byId = new Map(tasks.map((entry) => [entry.id, entry]));
-    const upstream = task.waitsOn.flatMap((id) => {
+    const upstream = [...task.waitsOn, ...task.reviews].flatMap((id) => {
       const waited = byId.get(id);
       if (waited === undefined) return [];
       return waited.kind === "review"
@@ -120,6 +123,23 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
         .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.branch ?? null
     );
   };
+
+  /** The work a review checks, as its AI or person delivered it. */
+  const reviewedWork = (review: LanGroupTask, tasks: ReadonlyArray<LanGroupTask>) =>
+    tasks.flatMap((task) =>
+      review.reviews.includes(task.id)
+        ? [
+            {
+              title: task.title,
+              details: task.details,
+              acceptanceCriteria: task.acceptanceCriteria,
+              prUrl: task.progress?.prUrl ?? null,
+              branch: task.progress?.branch ?? null,
+              summary: task.progress?.summary ?? null,
+            },
+          ]
+        : [],
+    );
 
   const offer = Effect.fn("LanGroupJobs.offer")(function* (
     groupId: LanGroupId,
@@ -147,6 +167,7 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
         requirement: task.requirement,
       },
       returnReason: task.returnReason,
+      ...(task.kind === "review" ? { review: reviewedWork(task, tasks) } : {}),
       baseBranch: baseBranchOf(task, tasks),
       attachments: task.attachments ?? [],
       origin: task.origin ?? null,

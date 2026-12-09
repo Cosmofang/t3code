@@ -167,4 +167,23 @@ export const layer = McpToolAccess.toLayer(LanGroupToolkit, {
       return { proposalId: result.proposalId };
     }),
   ),
+  lan_group_review_verdict: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { job } = yield* runningJob(
+        "This thread is not reviewing a LAN group task now, so it has no verdict to give.",
+      );
+      if (job.review === undefined) {
+        return yield* refuse("This thread's LAN group task is work, not a review.");
+      }
+      const reason = input.reason ?? "";
+      if (input.verdict === "return" && reason === "") {
+        return yield* refuse("Say in `reason` what is missing, so the work can be fixed.");
+      }
+      const uplink = yield* LanGroupUplink;
+      yield* uplink
+        .send(job.groupId, { type: "job.review", jobId: job.id, verdict: input.verdict, reason })
+        .pipe(Effect.mapError((error) => refuse(error.message)));
+      return {};
+    }),
+  ),
 });

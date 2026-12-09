@@ -903,6 +903,60 @@ it.effect("offers each ready AI task once with one progress card, and records re
   ),
 );
 
+it.effect("offers an AI's review with the work it checks, from that work's branch", () =>
+  run(({ world }) =>
+    Effect.gen(function* () {
+      world.hosted = true;
+      const ai = yield* buildAi;
+      world.tasks.set(
+        "task-code",
+        task("task-code", {
+          assignee: { type: "group-ai" },
+          column: "review",
+          acceptanceCriteria: ["金额两位小数"],
+          progress: {
+            round: 0,
+            stage: "awaiting-review",
+            prUrl: "https://x/pull/43",
+            prTitle: null,
+            checks: "passing",
+            branch: "lan/export-excel",
+            summary: "改好了导出",
+            screenshots: [],
+            updatedAt: AT,
+          },
+        }),
+      );
+      // The board offers it once the work waits for review; this fake offers any AI task in todo.
+      world.tasks.set(
+        "task-review",
+        task("task-review", {
+          kind: "review",
+          assignee: { type: "member-ai", memberId: LISI },
+          reviews: ["task-code" as LanGroupTaskId],
+        }),
+      );
+
+      yield* ai.jobs.offerReady(GROUP);
+      yield* ai.drain;
+      const offered = world.published[0]!;
+      assert.strictEqual(offered.to, LISI);
+      const job = offered.event.type === "job.offered" ? offered.event.job : null;
+      assert.strictEqual(job?.baseBranch, "lan/export-excel");
+      assert.deepStrictEqual(job?.review, [
+        {
+          title: world.tasks.get("task-code")!.title,
+          details: world.tasks.get("task-code")!.details,
+          acceptanceCriteria: ["金额两位小数"],
+          prUrl: "https://x/pull/43",
+          branch: "lan/export-excel",
+          summary: "改好了导出",
+        },
+      ]);
+    }),
+  ),
+);
+
 it.effect("answers in the chat with the model the owner picked for the group AI", () =>
   run(({ world }) =>
     Effect.gen(function* () {

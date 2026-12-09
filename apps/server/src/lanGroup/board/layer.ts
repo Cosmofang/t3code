@@ -47,6 +47,8 @@ import {
   dependentsOf,
   draftProblem,
   endedUndone,
+  isAiReview,
+  isAiTask,
   isAiWork,
   isArchived,
   isPersonWork,
@@ -305,6 +307,11 @@ const make = Effect.gen(function* () {
   const setRoundRequester = (taskId: LanGroupTaskId, memberId: LanGroupMemberId) =>
     sql`UPDATE lan_group_tasks SET round_requested_by = ${memberId} WHERE task_id = ${taskId}`;
 
+  const memberIds = (groupId: LanGroupId) =>
+    bus
+      .listMembers(groupId)
+      .pipe(Effect.map((members) => new Set<string>(members.map((member) => member.id))));
+
   const requireAssignable = Effect.fn("LanGroupBoard.requireAssignable")(function* (
     groupId: LanGroupId,
     assignee: LanGroupAssignee,
@@ -493,112 +500,217 @@ const make = Effect.gen(function* () {
           return yield* boardError("forbidden", "Only the person the task is for can complete it.");
         }
         if (task.column === "done") return { tasks: [task] };
+        if (task.column === "review") return { tasks: [task] };
         if (!waitsMet(task, new Map(tasks.map((entry) => [entry.id, entry])))) {
           return yield* boardError("conflict", "The task still waits on other tasks.");
+        }
+        // Work someone accepts is done only once its review passes.
+        if (isUnderReview(task.id, tasks)) {
+          return { tasks: [{ ...task, column: "review" as const, updatedAt: now }] };
         }
         return { tasks: [{ ...task, column: "done" as const, completedAt: now, updatedAt: now }] };
       }),
     );
   });
 
-  /** The review task, once its caller may act on it and the work it checks is ready. */
+  /**
+   * The review task, once its caller may act on it on the round they saw and the work it checks
+   * is ready: its person, or its requester or the group owner in the stead of its AI or of a
+   * person who left the group.
+   */
   const requireOpenReview = Effect.fn("LanGroupBoard.requireOpenReview")(function* (
     tasks: ReadonlyArray<LanGroupTask>,
     caller: LanGroupBoardCaller,
-    taskId: LanGroupTaskId,
+    command: { readonly taskId: LanGroupTaskId; readonly expectedRound?: number | undefined },
+    members: ReadonlySet<string>,
   ) {
-    const review = yield* requireTask(tasks, taskId);
+    const review = yield* requireTask(tasks, command.taskId);
     if (review.kind !== "review") {
       return yield* boardError("invalid", "The task is not a review.");
     }
-    if (review.assignee.type !== "member" || review.assignee.memberId !== caller.memberId) {
+    const person = review.assignee.type === "member" ? review.assignee.memberId : null;
+    const allowed =
+      person === caller.memberId ||
+      ((person === null || !members.has(person)) &&
+        (caller.isOwner || caller.memberId === review.requestedBy));
+    if (!allowed) {
       return yield* boardError("forbidden", "Only the reviewer can pass or return this review.");
     }
-    if (review.column !== "done" && !waitsMet(review, new Map(tasks.map((t) => [t.id, t])))) {
-      return yield* boardError("conflict", "The work it checks is not ready for review yet.");
+    if (command.expectedRound !== undefined && command.expectedRound !== review.round) {
+      return yield* boardError(
+        "conflict",
+        "The work was sent back and delivered again since you looked; check the new delivery.",
+      );
     }
-    return review;
+    return yield* requireReady(review, tasks);
+  });
+
+  const requireReady = (review: LanGroupTask, tasks: ReadonlyArray<LanGroupTask>) =>
+    review.column !== "done" && !waitsMet(review, new Map(tasks.map((t) => [t.id, t])))
+      ? Effect.fail(boardError("conflict", "The work it checks is not ready for review yet."))
+      : Effect.succeed(review);
+
+  /** The review and the work it checks, done. Passing again sends them out again. */
+  const passed = (review: LanGroupTask, tasks: ReadonlyArray<LanGroupTask>, now: string) => {
+    const checked = tasks.filter(
+      (task) => task.id === review.id || review.reviews.includes(task.id),
+    );
+    if (review.column === "done") return { tasks: checked };
+    return {
+      tasks: checked.map((task) =>
+        task.column === "done"
+          ? task
+          : { ...task, column: "done" as const, completedAt: now, updatedAt: now },
+      ),
+    };
+  };
+
+  /**
+   * The work the review checks back in to-do on its next round, with the reason; `requester`
+   * asks for an AI's next round, which that AI's rules then judge. The review goes to its next
+   * round too, so an AI reviewing it gets the fixed work as a new job.
+   */
+  const returned = Effect.fn("LanGroupBoard.returned")(function* (
+    review: LanGroupTask,
+    tasks: ReadonlyArray<LanGroupTask>,
+    reason: string,
+    requester: LanGroupMemberId,
+    now: string,
+  ) {
+    if (review.column === "done") {
+      return yield* boardError("conflict", "The review already passed.");
+    }
+    const work = tasks.filter(
+      (task) => review.reviews.includes(task.id) && task.kind === "work" && !isArchived(task),
+    );
+    if (work.length === 0) return yield* boardError("invalid", "There is no work to send back.");
+    for (const task of work) {
+      if (isAiWork(task)) yield* setRoundRequester(task.id, requester);
+    }
+    const next = (task: LanGroupTask): LanGroupTask => ({
+      ...task,
+      column: "todo",
+      round: task.round + 1,
+      roundKind: "returned",
+      returnReason: reason,
+      progress: nextRoundProgress(task.progress, task.round + 1, now),
+      completedAt: null,
+      updatedAt: now,
+    });
+    return {
+      tasks: [...work.map(next), { ...next(review), column: review.column, returnReason: null }],
+    };
   });
 
   const passReview = Effect.fn("LanGroupBoard.passReview")(function* (
     caller: LanGroupBoardCaller,
-    taskId: LanGroupTaskId,
+    command: Extract<LanGroupCommand, { readonly type: "review.pass" }>,
   ) {
+    const members = yield* memberIds(caller.groupId);
     yield* commit(caller.groupId, (tasks, now) =>
-      Effect.gen(function* () {
-        const review = yield* requireOpenReview(tasks, caller, taskId);
-        const checked = tasks.filter(
-          (task) => task.id === review.id || review.reviews.includes(task.id),
-        );
-        // Passing again sends the passed tasks out again, in case delivering them failed.
-        if (review.column === "done") return { tasks: checked };
-        return {
-          tasks: checked.map((task) =>
-            task.column === "done"
-              ? task
-              : { ...task, column: "done" as const, completedAt: now, updatedAt: now },
-          ),
-        };
-      }),
+      requireOpenReview(tasks, caller, command, members).pipe(
+        Effect.map((review) => passed(review, tasks, now)),
+      ),
     );
   });
 
   const returnReview = Effect.fn("LanGroupBoard.returnReview")(function* (
     caller: LanGroupBoardCaller,
-    taskId: LanGroupTaskId,
-    reason: string,
+    command: Extract<LanGroupCommand, { readonly type: "review.return" }>,
   ) {
+    const members = yield* memberIds(caller.groupId);
     yield* commit(caller.groupId, (tasks, now) =>
       Effect.gen(function* () {
-        const review = yield* requireOpenReview(tasks, caller, taskId);
-        if (review.column === "done") {
-          return yield* boardError("conflict", "The review already passed.");
-        }
-        const returned = tasks.filter((task) => review.reviews.includes(task.id) && isAiWork(task));
-        if (returned.length === 0) {
-          return yield* boardError("invalid", "Only work an AI did can be sent back.");
-        }
-        // The reviewer asks for the next round, which the AI's rules then judge.
-        for (const task of returned) yield* setRoundRequester(task.id, caller.memberId);
-        // The next round starts from todo; the AI line offers it again with the reason.
-        return {
-          tasks: returned.map((task): LanGroupTask => ({
-            ...task,
-            column: "todo",
-            round: task.round + 1,
-            roundKind: "returned",
-            returnReason: reason,
-            progress: nextRoundProgress(task.progress, task.round + 1, now),
-            completedAt: null,
-            updatedAt: now,
-          })),
-        };
+        const review = yield* requireOpenReview(tasks, caller, command, members);
+        return yield* returned(review, tasks, command.reason, caller.memberId, now);
       }),
     );
   });
 
-  /** A new work task, from a person on the board or from a message. */
+  /**
+   * The AI of a review job gives its verdict. Only for the review's current round while it runs,
+   * so a late or repeated verdict changes nothing that moved on. Its requester asks for the next
+   * round of work it sends back.
+   */
+  const reviewByAi = Effect.fn("LanGroupBoard.reviewByAi")(function* (
+    caller: LanGroupBoardCaller,
+    command: Extract<LanGroupCommand, { readonly type: "job.review" }>,
+  ) {
+    const job = parseJobId(command.jobId);
+    yield* commit(caller.groupId, (tasks, now) =>
+      Effect.gen(function* () {
+        const review = yield* requireTask(tasks, job.taskId);
+        if (!isAiReview(review)) {
+          return yield* boardError("invalid", "The job is not an AI's review.");
+        }
+        const stage = currentStage(review);
+        if (
+          isArchived(review) ||
+          review.column !== "review" ||
+          review.round !== job.round ||
+          (stage !== "started" && stage !== "pr-opened")
+        ) {
+          return yield* boardError(
+            "conflict",
+            "This review is no longer waiting for your verdict; it was settled or moved on.",
+          );
+        }
+        yield* requireReady(review, tasks);
+        if (command.verdict === "pass") return passed(review, tasks, now);
+        if (command.reason.length === 0) {
+          return yield* boardError("invalid", "Say why the work goes back.");
+        }
+        return yield* returned(review, tasks, command.reason, review.requestedBy, now);
+      }),
+    );
+  });
+
+  /**
+   * A new work task, from a person on the board or from a message; with a reviewer, also the
+   * review task that accepts it, returned second.
+   */
   const addTask = Effect.fn("LanGroupBoard.addTask")(function* (
     groupId: LanGroupId,
     input: Omit<NewTask, "id" | "groupId" | "requirement" | "waitsOn"> & {
       readonly after: ReadonlyArray<LanGroupTaskId>;
+      readonly reviewer?: LanGroupAssignee | undefined;
     },
   ) {
     const title = yield* requireTitle(input.title);
     yield* requireAssignable(groupId, input.assignee);
+    const { after: waitOn, reviewer, ...fields } = input;
+    if (reviewer !== undefined) {
+      yield* requireAssignable(groupId, reviewer);
+      if (aiKey(reviewer) === aiKey(input.assignee)) {
+        return yield* boardError("invalid", "The work and its review go to the same one.");
+      }
+    }
     const id = LanGroupTaskId.make(yield* newId("task"));
+    const reviewId = LanGroupTaskId.make(yield* newId("task"));
     const after = yield* commit(groupId, (tasks, now) =>
       Effect.gen(function* () {
-        const { after: waitOn, ...fields } = input;
         const waitsOn = waitsFor(waitOn, tasks);
         if (waitsOn === null) {
           return yield* boardError("invalid", "It waits on a task that is not on the board.");
         }
         const task = newTask({ ...fields, id, groupId, title, requirement: null, waitsOn }, now);
-        return { tasks: [task] };
+        if (reviewer === undefined) return { tasks: [task] };
+        const review: LanGroupTask = {
+          ...newTask(
+            { ...fields, id: reviewId, groupId, title, requirement: null, waitsOn: [] },
+            now,
+          ),
+          kind: "review",
+          assignee: reviewer,
+          reviews: [id],
+          attachments: [],
+        };
+        return { tasks: [task, review] };
       }),
     );
-    return after.get(id) as LanGroupTask;
+    return [id, ...(reviewer === undefined ? [] : [reviewId])].map(
+      (taskId) => after.get(taskId) as LanGroupTask,
+    );
   });
 
   const handToAi = Effect.fn("LanGroupBoard.handToAi")(function* (
@@ -652,7 +764,7 @@ const make = Effect.gen(function* () {
     yield* commit(caller.groupId, (tasks, now) =>
       Effect.gen(function* () {
         const task = yield* requireTask(tasks, command.taskId);
-        if (!isAiWork(task)) return yield* boardError("invalid", "Only an AI's task is retried.");
+        if (!isAiTask(task)) return yield* boardError("invalid", "Only an AI's task is retried.");
         const aiOwner = task.assignee.type === "member-ai" ? task.assignee.memberId : null;
         if (
           !caller.isOwner &&
@@ -666,6 +778,10 @@ const make = Effect.gen(function* () {
         }
         if (isArchived(task)) {
           return yield* boardError("conflict", "The task was taken off the board.");
+        }
+        // A person passed the review its AI failed; it stays done.
+        if (task.column === "done") {
+          return yield* boardError("conflict", "The task is already done.");
         }
         // Two people retrying at once, or a retry after the round moved on: only one goes.
         if (task.round !== command.expectedRound || !endedUndone(task)) {
@@ -791,9 +907,6 @@ const make = Effect.gen(function* () {
             "conflict",
             "Who the task is for can only change before it starts.",
           );
-        }
-        if (reassigned && task.kind === "review" && assignee.type !== "member") {
-          return yield* boardError("invalid", "A review has to go to a person.");
         }
         const edited: LanGroupTask = {
           ...task,
@@ -949,13 +1062,13 @@ const make = Effect.gen(function* () {
           yield* completeTask(caller, command.taskId);
           break;
         case "review.pass":
-          yield* passReview(caller, command.taskId);
+          yield* passReview(caller, command);
           break;
         case "review.return":
-          yield* returnReview(caller, command.taskId, command.reason);
+          yield* returnReview(caller, command);
           break;
         case "task.create": {
-          const task = yield* addTask(caller.groupId, {
+          const created = yield* addTask(caller.groupId, {
             title: command.title,
             details: command.details,
             acceptanceCriteria: command.acceptanceCriteria,
@@ -965,8 +1078,9 @@ const make = Effect.gen(function* () {
             sourceMessageId: null,
             attachments: yield* readAttachments(caller.groupId, command.attachmentIds ?? []),
             origin: null,
+            reviewer: command.reviewer,
           });
-          return { taskIds: [task.id] };
+          return { taskIds: created.map((task) => task.id) };
         }
         case "task.assignToMyAi":
           yield* handToAi(
@@ -987,6 +1101,9 @@ const make = Effect.gen(function* () {
           break;
         case "job.delegate":
           return { taskIds: [yield* delegate(caller, command)] };
+        case "job.review":
+          yield* reviewByAi(caller, command);
+          break;
       }
       return {};
     }),
@@ -1090,7 +1207,7 @@ const make = Effect.gen(function* () {
     }),
 
     createTask: Effect.fn("LanGroupBoard.createTask")(function* (groupId, input) {
-      return yield* addTask(groupId, {
+      const [task] = yield* addTask(groupId, {
         title: input.title,
         details: input.details,
         acceptanceCriteria: input.acceptanceCriteria,
@@ -1101,6 +1218,7 @@ const make = Effect.gen(function* () {
         attachments: input.attachments ?? [],
         origin: input.origin ?? null,
       });
+      return task as LanGroupTask;
     }),
 
     getTask: Effect.fn("LanGroupBoard.getTask")(function* (groupId, taskId) {
@@ -1123,11 +1241,17 @@ const make = Effect.gen(function* () {
       const after = yield* commit(groupId, (tasks, now) =>
         Effect.gen(function* () {
           const task = yield* requireTask(tasks, taskId);
-          if (!isAiWork(task)) {
+          if (!isAiTask(task)) {
             return yield* boardError("invalid", "Only an AI's task takes progress reports.");
           }
           // A report from a round that was sent back is about work that no longer counts.
           if (progress.round !== task.round) return { tasks: [] };
+          // The verdict moves a review, not its AI's progress; a pass is done before its run ends.
+          if (task.kind === "review") {
+            const merged =
+              task.column === "done" ? mergeLateProgress(task.progress, progress) : progress;
+            return { tasks: [{ ...task, progress: merged, updatedAt: now }] };
+          }
           if (task.column === "review" || task.column === "done") {
             const merged = mergeLateProgress(task.progress, progress);
             return { tasks: [{ ...task, progress: merged, updatedAt: now }] };

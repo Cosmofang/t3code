@@ -117,17 +117,39 @@ export function myTaskAction(
   me: LanGroupMemberId,
   byId: TaskById,
 ): "complete" | "review" | null {
-  if (task.column === "done") return null;
+  // Work waiting for its review is delivered; the review settles it.
+  if (task.column === "done" || (task.kind === "work" && task.column === "review")) return null;
   if (task.assignee.type !== "member" || task.assignee.memberId !== me) return null;
   if (!waitsMet(task, byId)) return null;
   return task.kind === "review" ? "review" : "complete";
 }
 
-/** Whether "return with a reason" applies: only work an AI did goes back. */
+/**
+ * A review its requester or the group owner may pass or return in the stead of its AI, or of a
+ * person who left the group.
+ */
+export function settlesReviewInStead(
+  task: LanGroupTask,
+  me: LanGroupMemberId,
+  ownerId: LanGroupMemberId,
+  byId: TaskById,
+  members: ReadonlyArray<LanGroupMember>,
+): boolean {
+  const assignee = task.assignee;
+  return (
+    task.kind === "review" &&
+    (assignee.type !== "member" || !members.some((member) => member.id === assignee.memberId)) &&
+    task.column === "review" &&
+    (me === ownerId || me === task.requestedBy) &&
+    waitsMet(task, byId)
+  );
+}
+
+/** Whether "return with a reason" applies: work still on the board goes back. */
 export function canReturnReview(review: LanGroupTask, byId: TaskById): boolean {
   return review.reviews.some((id) => {
     const other = byId.get(id);
-    return other !== undefined && isAiWork(other);
+    return other !== undefined && other.kind === "work" && !isRemoved(other);
   });
 }
 
@@ -146,6 +168,7 @@ export type NextStep =
   | { readonly kind: "approve"; readonly approver: LanGroupMemberId }
   | { readonly kind: "ai" }
   | { readonly kind: "review"; readonly reviewer: LanGroupMemberId | null }
+  | { readonly kind: "ai-review" }
   | { readonly kind: "person"; readonly memberId: LanGroupMemberId }
   | { readonly kind: "failed" }
   | { readonly kind: "declined" };
@@ -153,13 +176,35 @@ export type NextStep =
 const assigneeMemberId = (task: LanGroupTask) =>
   task.assignee.type === "group-ai" ? null : task.assignee.memberId;
 
+const reviewStep = (review: LanGroupTask | null): NextStep =>
+  review !== null && review.assignee.type !== "member"
+    ? { kind: "ai-review" }
+    : { kind: "review", reviewer: review === null ? null : assigneeMemberId(review) };
+
+/** An AI's review once the work waits for it; its requester settles one its AI ended undecided. */
+function aiReviewStep(review: LanGroupTask, ownerId: LanGroupMemberId): NextStep {
+  switch (currentStage(review)) {
+    case "failed":
+      return { kind: "failed" };
+    case "declined":
+      return { kind: "declined" };
+    case "waiting-approval":
+      return { kind: "approve", approver: assigneeMemberId(review) ?? ownerId };
+    case "awaiting-review":
+      return { kind: "review", reviewer: review.requestedBy };
+    default:
+      return { kind: "ai-review" };
+  }
+}
+
 export function nextStep(task: LanGroupTask, byId: TaskById, ownerId: LanGroupMemberId): NextStep {
   if (isRemoved(task)) return { kind: "removed" };
   if (task.column === "done") return { kind: "done" };
   if (task.kind === "review") {
-    if (task.column === "review") return { kind: "review", reviewer: assigneeMemberId(task) };
-    return { kind: "waits", titles: pendingWaitTitles(task, byId) };
+    if (task.column !== "review") return { kind: "waits", titles: pendingWaitTitles(task, byId) };
+    return task.assignee.type === "member" ? reviewStep(task) : aiReviewStep(task, ownerId);
   }
+  if (task.column === "review") return reviewStep(reviewOf(task, byId));
   if (!isAiWork(task)) {
     const waiting = pendingWaitTitles(task, byId);
     return waiting.length > 0
@@ -169,10 +214,6 @@ export function nextStep(task: LanGroupTask, byId: TaskById, ownerId: LanGroupMe
   const stage = currentStage(task);
   if (stage === "failed") return { kind: "failed" };
   if (stage === "declined") return { kind: "declined" };
-  if (task.column === "review") {
-    const review = reviewOf(task, byId);
-    return { kind: "review", reviewer: review === null ? null : assigneeMemberId(review) };
-  }
   const waiting = pendingWaitTitles(task, byId);
   if (waiting.length > 0) return { kind: "waits", titles: waiting };
   if (stage === "waiting-approval") {
@@ -205,7 +246,8 @@ const endedUndone = (task: LanGroupTask) => {
  */
 export function canRetry(task: LanGroupTask, me: LanGroupMemberId, ownerId: LanGroupMemberId) {
   return (
-    isAiWork(task) &&
+    task.assignee.type !== "member" &&
+    task.column !== "done" &&
     !isRemoved(task) &&
     endedUndone(task) &&
     (me === ownerId ||

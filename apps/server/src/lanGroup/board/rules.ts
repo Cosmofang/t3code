@@ -17,6 +17,12 @@ const isAiAssignee = (assignee: LanGroupAssignee) => assignee.type !== "member";
 
 export const isAiWork = (task: LanGroupTask) => task.kind === "work" && isAiAssignee(task.assignee);
 
+export const isAiReview = (task: LanGroupTask) =>
+  task.kind === "review" && isAiAssignee(task.assignee);
+
+/** A task an AI does a round of: its work, or its review. */
+export const isAiTask = (task: LanGroupTask) => isAiAssignee(task.assignee);
+
 export const isPersonWork = (task: LanGroupTask) =>
   task.kind === "work" && task.assignee.type === "member";
 
@@ -85,16 +91,17 @@ export const dependentsOf = (task: LanGroupTask, tasks: ReadonlyArray<LanGroupTa
   );
 
 /**
- * AI work in todo whose waits are done: the AI line offers each round of these once. A round that
- * failed or was declined waits for a person to retry or remove it, and a removed task never goes.
+ * AI work in todo whose waits are done, and AI reviews whose work waits for them: the AI line
+ * offers each round of these once. A round that failed or was declined waits for a person to retry
+ * or remove it, and a removed task never goes.
  */
 export function readyAiTasks(tasks: ReadonlyArray<LanGroupTask>): Array<LanGroupTask> {
   const byId = new Map(tasks.map((task) => [task.id, task]));
   return tasks.filter((task) => {
     const stage = currentStage(task);
     return (
-      isAiWork(task) &&
-      task.column === "todo" &&
+      ((isAiWork(task) && task.column === "todo") ||
+        (isAiReview(task) && task.column === "review")) &&
       !isArchived(task) &&
       stage !== "failed" &&
       stage !== "declined" &&
@@ -282,9 +289,6 @@ export function draftProblem(
   for (const task of tasks) {
     const problem = assigneeProblem(task.assignee, members);
     if (problem !== null) return `"${task.title}": ${problem}`;
-    if (task.kind === "review" && task.assignee.type !== "member") {
-      return `The review "${task.title}" has to go to a person.`;
-    }
     if (task.kind === "work" && task.reviews.length > 0) {
       return `"${task.title}" checks other tasks, so it has to be a review.`;
     }

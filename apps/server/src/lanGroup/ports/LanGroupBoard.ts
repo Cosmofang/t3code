@@ -37,7 +37,8 @@ export type LanGroupBoardCommand = Extract<
       | "task.handToAi"
       | "task.retry"
       | "task.remove"
-      | "job.delegate";
+      | "job.delegate"
+      | "job.review";
   }
 >;
 

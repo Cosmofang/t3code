@@ -115,7 +115,12 @@ it("offers my review of the task in place, and nothing to someone who may not ac
   await userEvent.fill(screen.getByRole("textbox"), "金额要保留两位小数");
   await userEvent.click(screen.getByRole("button", { name: "Send back", exact: true }));
   expect(test.commands).toEqual([
-    { type: "review.return", taskId: "task-review", reason: "金额要保留两位小数" },
+    {
+      type: "review.return",
+      taskId: "task-review",
+      reason: "金额要保留两位小数",
+      expectedRound: 0,
+    },
   ]);
   await expect
     .element(screen.getByRole("button", { name: "Retry", exact: true }))

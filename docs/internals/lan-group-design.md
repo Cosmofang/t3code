@@ -95,7 +95,7 @@
 
 浏览器请求用 `?group=<群号>` 指明是哪个群（Cookie 路径 `/lan-group/v1`，写请求和 WebSocket 的 Origin 必须是 `https://<Host>`）；出错返回 `{ code, message }`，凭证无效或已被移出返回 401 `unauthorized`。
 
-**命令谁能发**（群主线在分发处检查，见 `host/dispatch.ts` 的权限表）：`message.send`、`read.mark` 所有成员；`draft.*`、`group.update`、`invite.renew` 只有群主；`member.remove` 群主可移出别人，成员可以移出自己（即退群），`profile.set` 所有成员，只改自己的真实姓名和职位；群主不能退出自己托管的群；`task.complete` 只有该任务交给的人；`review.pass/return` 只有验收任务交给的人；`ai.presence`、`job.decide`、`job.report` 只有运行该 AI 的成员（群 AI 即群主）；`attachment.upload` 传聊天文件所有成员可用（受第 14 节的限额约束），传截图只有其 AI 正有进行中任务的成员（群 AI 即群主），防止占满群主磁盘。第二轮新增命令的权限见第 14 节。
+**命令谁能发**（群主线在分发处检查，见 `host/dispatch.ts` 的权限表）：`message.send`、`read.mark` 所有成员；`draft.*`、`group.update`、`invite.renew` 只有群主；`member.remove` 群主可移出别人，成员可以移出自己（即退群），`profile.set` 所有成员，只改自己的真实姓名和职位；群主不能退出自己托管的群；`task.complete` 只有该任务交给的人；`review.pass/return` 只有验收任务交给的人，交给 AI 的验收、或验收人已退群的，由它的发起人或群主代为处理（看板检查；带上 `expectedRound` 时只认那一轮）；`job.review` 只有运行该验收 AI 的成员；`ai.presence`、`job.decide`、`job.report` 只有运行该 AI 的成员（群 AI 即群主）；`attachment.upload` 传聊天文件所有成员可用（受第 14 节的限额约束），传截图只有其 AI 正有进行中任务的成员（群 AI 即群主），防止占满群主磁盘。第二轮新增命令的权限见第 14 节。
 
 **本机 RPC**（界面 ↔ 自己的 T3 服务端，`lanGroup.*`）：`list`（流）、`create`、`join`、`leave`、`subscribe`（流：快照 → 事件，另有 `connection` 状态）、`command`、`personalAi.subscribe`（流）、`personalAi.update`、`personalAi.decide`。
 
@@ -103,9 +103,9 @@
 
 - 群主确认草稿时，在一个事务里把草稿的任务全部落到看板，草稿标为已确认；之前不开工。
 - 任务能开工：在“待办”，且 `waitsOn` 的任务都已“完成”。
-- 人的任务：交给的人点“完成”即完成（它等的任务要先完成）。
+- 人的任务：交给的人点“完成”即完成（它等的任务要先完成）；有验收任务检查它时，进“待验收”。
 - AI 的任务：派出、等同意、被拒绝时留在“待办”；开工、开合并请求、失败时“进行中”；AI 回报“等验收”时，如果有验收任务的 `reviews` 包含它，就进“待验收”，否则直接“完成”。一轮到了“待验收”或“完成”后，之后的回报只更新合并请求、检查和分支，不再把任务挪回去。
-- 验收任务：它检查的工作都到了“待验收”或“完成”、它等的其他任务都完成后，自己进“待验收”。“通过”时验收任务和被验收的任务一起完成，下游放行；“退回”时被验收的 AI 任务回到“待办”，`round + 1`，写上 `returnReason`，进度阶段重置为“已派”，由 AI 线重新派这一轮；验收任务也回到“待办”。
+- 验收任务：交给人或 AI；`task.create` 带 `reviewer` 时同一事务里再建一张检查它的验收任务。它检查的工作都到了“待验收”或“完成”、它等的其他任务都完成后，自己进“待验收”；交给 AI 的此时由 AI 线派出，AI 用 `lan_group_review_verdict` 给结论（`job.review`），只认验收任务当前轮次、且 AI 正在跑。“通过”时验收任务和被验收的任务一起完成，下游放行；“退回”时被验收的工作任务回到“待办”，`round + 1`，写上 `returnReason`，AI 任务的进度阶段重置为“已派”，由 AI 线重新派这一轮（AI 验收退回时，下一轮算验收任务的发起人要的）；验收任务也回到“待办”并 `round + 1`，所以修好后 AI 验收会再派一轮。
 - 防止卡死，确认草稿时校验并拒绝：一个任务被验收任务 `reviews` 了，就不能再被其他非验收任务 `waitsOn`；每个工作任务最多被一个验收任务检查；“等某个被验收的任务”算作等那个验收任务，交叉验收因此算作环。
 - 旧轮次的回报一律忽略（`applyProgress` 比对 `round`）。
 - 看板的变化在写锁内、提交之后按顺序发布，失败会重试；重发已经生效的命令（确认、放弃、完成、通过）会再推送一次当前状态，不报冲突。所以 `Bus.publish` 不能回调看板的写操作。

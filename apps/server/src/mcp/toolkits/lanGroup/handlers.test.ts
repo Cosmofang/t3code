@@ -68,7 +68,15 @@ interface ProposeParams {
   readonly reason: string;
 }
 
-const run = (threadId: ThreadId, options: { readonly failFirst?: boolean } = {}) => {
+interface VerdictParams {
+  readonly verdict: "pass" | "return";
+  readonly reason?: string;
+}
+
+const run = (
+  threadId: ThreadId,
+  options: { readonly failFirst?: boolean; readonly job?: LanGroupJob } = {},
+) => {
   const sent: Array<LanGroupCommand> = [];
   let failNext = options.failFirst === true;
   const snapshot = {
@@ -94,7 +102,7 @@ const run = (threadId: ThreadId, options: { readonly failFirst?: boolean } = {})
       getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
     }),
     Layer.mock(LanGroupJobThreads)({
-      runningJob: (id) => Effect.succeed(id === JOB_THREAD ? JOB : null),
+      runningJob: (id) => Effect.succeed(id === JOB_THREAD ? (options.job ?? JOB) : null),
     }),
     Layer.mock(LanGroupClient)({
       subscribe: () => Stream.make({ type: "snapshot" as const, snapshot }),
@@ -119,8 +127,11 @@ const run = (threadId: ThreadId, options: { readonly failFirst?: boolean } = {})
     Layer.provideMerge(layerDependencies),
   );
   const call = (
-    params: DelegateParams | ProposeParams,
-    tool: "lan_group_delegate" | "lan_group_propose_task_change" = "lan_group_delegate",
+    params: DelegateParams | ProposeParams | VerdictParams,
+    tool:
+      | "lan_group_delegate"
+      | "lan_group_propose_task_change"
+      | "lan_group_review_verdict" = "lan_group_delegate",
   ) =>
     Effect.gen(function* () {
       const toolkit = yield* LanGroupToolkit;
@@ -239,4 +250,40 @@ it.effect(
       ).toEqual({ proposalId: "proposal-1" });
     });
   },
+);
+
+it.effect("gives a review's verdict only from a thread reviewing, with a reason to send back", () =>
+  Effect.gen(function* () {
+    const work = run(JOB_THREAD);
+    expect(yield* work.call({ verdict: "pass" }, "lan_group_review_verdict")).toMatchObject({
+      code: "invalid_request",
+    });
+    expect(work.sent).toEqual([]);
+
+    const review: LanGroupJob = {
+      ...JOB,
+      review: [
+        {
+          title: "改导出代码",
+          details: "",
+          acceptanceCriteria: [],
+          prUrl: null,
+          branch: "t3/export",
+          summary: null,
+        },
+      ],
+    };
+    const { sent, call } = run(JOB_THREAD, { job: review });
+    expect(yield* call({ verdict: "return" }, "lan_group_review_verdict")).toMatchObject({
+      code: "invalid_request",
+    });
+    expect(
+      yield* call({ verdict: "return", reason: "金额丢了小数" }, "lan_group_review_verdict"),
+    ).toEqual({});
+    yield* call({ verdict: "pass" }, "lan_group_review_verdict");
+    expect(sent).toEqual([
+      { type: "job.review", jobId: JOB.id, verdict: "return", reason: "金额丢了小数" },
+      { type: "job.review", jobId: JOB.id, verdict: "pass", reason: "" },
+    ]);
+  }),
 );

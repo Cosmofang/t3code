@@ -219,7 +219,7 @@ export const LanGroupMessage = Schema.Struct({
 });
 export type LanGroupMessage = typeof LanGroupMessage.Type;
 
-/** work: something to do. review: a person checks the work tasks in `reviews`. */
+/** work: something to do. review: a person or an AI checks the work tasks in `reviews`. */
 export const LanGroupTaskKind = Schema.Literals(["work", "review"]);
 export type LanGroupTaskKind = typeof LanGroupTaskKind.Type;
 
@@ -359,6 +359,22 @@ export const LanGroupJob = Schema.Struct({
   }),
   /** Why the last round was returned; null on the first round. */
   returnReason: Schema.NullOr(Schema.String),
+  /**
+   * Set when the job is a review: the work it checks, as delivered. The AI gives its verdict with
+   * `job.review`.
+   */
+  review: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        title: TrimmedNonEmptyString,
+        details: Schema.String,
+        acceptanceCriteria: Schema.Array(Schema.String),
+        prUrl: Schema.NullOr(Schema.String),
+        branch: Schema.NullOr(Schema.String),
+        summary: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
   /** A pushed branch of a task this one waited on, to start from; null starts from the default. */
   baseBranch: Schema.NullOr(Schema.String),
   /** Images and files to hand the AI; the machine fetches them from the host. */
@@ -640,6 +656,8 @@ export const LanGroupCommand = Schema.Union([
     /** e.g. "做完后交给…": the new task waits on these. */
     waitsOn: Schema.Array(LanGroupTaskId),
     attachmentIds: Schema.optional(LanGroupAttachmentIds),
+    /** Who accepts the work once it is delivered: a review task for them goes on the board too. */
+    reviewer: Schema.optional(LanGroupAssignee),
   }),
   /** The assignee of a person's work task hands it to their own AI. Older clients send it. */
   Schema.Struct({
@@ -707,13 +725,20 @@ export const LanGroupCommand = Schema.Union([
     realName: Schema.NullOr(LanGroupMemberProfileField),
     jobTitle: Schema.NullOr(LanGroupMemberProfileField),
   }),
-  // The assignee of a person's work task, or the reviewer of a review task
+  // The assignee of a person's work task; a review's person, or for an AI's review or one whose
+  // person left the group its requester or the group owner. `expectedRound`: the review's round
+  // the verdict is about, so one given on an older delivery is refused.
   Schema.Struct({ type: Schema.Literal("task.complete"), taskId: LanGroupTaskId }),
-  Schema.Struct({ type: Schema.Literal("review.pass"), taskId: LanGroupTaskId }),
+  Schema.Struct({
+    type: Schema.Literal("review.pass"),
+    taskId: LanGroupTaskId,
+    expectedRound: Schema.optional(NonNegativeInt),
+  }),
   Schema.Struct({
     type: Schema.Literal("review.return"),
     taskId: LanGroupTaskId,
     reason: TrimmedNonEmptyString.check(Schema.isMaxLength(LAN_GROUP_RETURN_REASON_MAX_LENGTH)),
+    expectedRound: Schema.optional(NonNegativeInt),
   }),
   // A member's T3 server, about the AI it runs
   Schema.Struct({
@@ -727,6 +752,16 @@ export const LanGroupCommand = Schema.Union([
     decision: LanGroupJobDecision,
   }),
   Schema.Struct({ type: Schema.Literal("job.report"), report: LanGroupJobReport }),
+  /**
+   * The AI running a review job passes the work or sends it back (the `lan_group_review_verdict`
+   * tool). The host checks the job is that machine's and its round is the review's current one.
+   */
+  Schema.Struct({
+    type: Schema.Literal("job.review"),
+    jobId: LanGroupJobId,
+    verdict: Schema.Literals(["pass", "return"]),
+    reason: TrimmedString.check(Schema.isMaxLength(LAN_GROUP_RETURN_REASON_MAX_LENGTH)),
+  }),
   /** The machine mirrors (or updates) a request its AI waits on into the group. */
   Schema.Struct({ type: Schema.Literal("job-request.upsert"), request: LanGroupJobRequest }),
   /**
@@ -789,7 +824,10 @@ export const LanGroupCommandResult = Schema.Struct({
   attachmentId: Schema.optional(LanGroupAttachmentId),
   /** message.send */
   messageId: Schema.optional(LanGroupMessageId),
-  /** task.create, job.delegate, and message.send with a work plan: the tasks created. */
+  /**
+   * task.create (the work, then its review when one was asked for), job.delegate, and
+   * message.send with a work plan: the tasks created.
+   */
   taskIds: Schema.optional(Schema.Array(LanGroupTaskId)),
   /** task-change.propose */
   proposalId: Schema.optional(LanGroupTaskChangeId),
