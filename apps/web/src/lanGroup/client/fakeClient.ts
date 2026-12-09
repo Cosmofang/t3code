@@ -647,7 +647,10 @@ export function createFakeLanGroupClient(
         };
       case "task.update": {
         const { type: _type, taskId, ...fields } = command;
-        updateTask(taskId, fields);
+        updateTask(taskId, {
+          ...fields,
+          ...(fields.assignee?.type === "member" ? { handedOnBy: null } : {}),
+        });
         return {};
       }
       case "task.delete":
@@ -655,10 +658,13 @@ export function createFakeLanGroupClient(
         updateTask(command.taskId, { archivedAt: now() });
         return {};
       case "task.assignToMyAi":
+      case "task.handToAi":
         updateTask(command.taskId, {
-          assignee: { type: "member-ai", memberId: me },
+          assignee:
+            command.type === "task.handToAi" ? command.ai : { type: "member-ai", memberId: me },
           aiModel: command.aiModel,
           roundKind: "first",
+          handedOnBy: me,
         });
         return {};
       case "task.retry": {

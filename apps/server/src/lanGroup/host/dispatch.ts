@@ -74,6 +74,7 @@ const PERMISSIONS: { readonly [Type in LanGroupCommandType]: Rule } = {
   // The board and the request store check who may act on the task or request itself.
   "task.create": "any member",
   "task.assignToMyAi": "a desktop member, about its own task",
+  "task.handToAi": "the task's person",
   "task.retry": "any member",
   "task.remove": "any member",
   "task.update": "any member",
@@ -222,6 +223,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       case "the review's person":
         if (
           command.type !== "task.complete" &&
+          command.type !== "task.handToAi" &&
           command.type !== "review.pass" &&
           command.type !== "review.return"
         ) {
@@ -345,6 +347,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       case "review.pass":
       case "review.return":
       case "task.assignToMyAi":
+      case "task.handToAi":
       case "task.retry":
       case "task.remove":
       case "job.delegate":
