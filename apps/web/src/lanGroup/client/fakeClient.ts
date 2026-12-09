@@ -398,6 +398,12 @@ export function createFakeLanGroupClient(
       case "member.removed":
         state = { ...state, members: state.members.filter((m) => m.id !== event.memberId) };
         break;
+      case "member.upserted":
+        state = {
+          ...state,
+          members: state.members.map((m) => (m.id === event.member.id ? event.member : m)),
+        };
+        break;
       case "job-request.upserted": {
         const key = (r: { readonly jobId: string; readonly requestId: string }) =>
           `${r.jobId}/${r.requestId}`;
@@ -559,9 +565,17 @@ export function createFakeLanGroupClient(
         }
         return {};
       }
-      case "task.complete":
-        updateTask(command.taskId, { column: "done", completedAt: now() });
+      case "task.complete": {
+        // Work someone accepts waits for its review.
+        const reviewed = state.tasks.some(
+          (t) => t.kind === "review" && t.archivedAt == null && t.reviews.includes(command.taskId),
+        );
+        updateTask(
+          command.taskId,
+          reviewed ? { column: "review" } : { column: "done", completedAt: now() },
+        );
         return {};
+      }
       case "review.pass": {
         const review = state.tasks.find((t) => t.id === command.taskId);
         updateTask(command.taskId, { column: "done", completedAt: now() });
@@ -570,12 +584,12 @@ export function createFakeLanGroupClient(
         return {};
       }
       case "review.return": {
-        // As the host does it: the AI's work starts its next round from todo with the reason,
-        // and the review waits in todo until that round is done.
+        // As the host does it: the work starts its next round from todo with the reason, and the
+        // review waits in todo until that round is done.
         const review = state.tasks.find((t) => t.id === command.taskId);
         for (const id of review?.reviews ?? []) {
           const reviewed = state.tasks.find((t) => t.id === id);
-          if (reviewed === undefined || reviewed.assignee.type === "member") continue;
+          if (reviewed === undefined) continue;
           updateTask(id, {
             column: "todo",
             round: reviewed.round + 1,
@@ -625,23 +639,34 @@ export function createFakeLanGroupClient(
         });
         return { attachmentId: id };
       }
-      case "task.create":
-        return {
-          taskIds: [
-            addTask({
-              title: command.title,
-              details: command.details,
-              acceptanceCriteria: command.acceptanceCriteria,
-              kind: "work",
-              assignee: command.assignee,
-              waitsOn: command.waitsOn,
-              attachments: filesOf(command.attachmentIds),
-            }),
-          ],
-        };
+      case "task.create": {
+        const workId = addTask({
+          title: command.title,
+          details: command.details,
+          acceptanceCriteria: command.acceptanceCriteria,
+          kind: "work",
+          assignee: command.assignee,
+          waitsOn: command.waitsOn,
+          attachments: filesOf(command.attachmentIds),
+        });
+        if (command.reviewer === undefined) return { taskIds: [workId] };
+        const reviewId = addTask({
+          title: command.title,
+          details: command.details,
+          acceptanceCriteria: command.acceptanceCriteria,
+          kind: "review",
+          assignee: command.reviewer,
+          waitsOn: [],
+          reviews: [workId],
+        });
+        return { taskIds: [workId, reviewId] };
+      }
       case "task.update": {
         const { type: _type, taskId, ...fields } = command;
-        updateTask(taskId, fields);
+        updateTask(taskId, {
+          ...fields,
+          ...(fields.assignee?.type === "member" ? { handedOnBy: null } : {}),
+        });
         return {};
       }
       case "task.delete":
@@ -649,10 +674,13 @@ export function createFakeLanGroupClient(
         updateTask(command.taskId, { archivedAt: now() });
         return {};
       case "task.assignToMyAi":
+      case "task.handToAi":
         updateTask(command.taskId, {
-          assignee: { type: "member-ai", memberId: me },
+          assignee:
+            command.type === "task.handToAi" ? command.ai : { type: "member-ai", memberId: me },
           aiModel: command.aiModel,
           roundKind: "first",
+          handedOnBy: me,
         });
         return {};
       case "task.retry": {
@@ -722,6 +750,20 @@ export function createFakeLanGroupClient(
       case "member.remove":
         emit({ type: "member.removed", memberId: command.memberId });
         return {};
+      case "profile.set": {
+        const mine = state.members.find((member) => member.id === me);
+        if (mine === undefined) return {};
+        const { realName: _realName, jobTitle: _jobTitle, ...rest } = mine;
+        emit({
+          type: "member.upserted",
+          member: {
+            ...rest,
+            ...(command.realName === null ? {} : { realName: command.realName }),
+            ...(command.jobTitle === null ? {} : { jobTitle: command.jobTitle }),
+          },
+        });
+        return {};
+      }
       default:
         return {};
     }

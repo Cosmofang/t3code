@@ -3,6 +3,7 @@ import type {
   LanGroupDraftId,
   LanGroupId,
   LanGroupJobRequest,
+  LanGroupJobStage,
   LanGroupMember,
   LanGroupMemberId,
   LanGroupSnapshot,
@@ -17,10 +18,12 @@ import {
   assigneeChoices,
   assigneeView,
   attachmentUrl,
-  canHandToMyAi,
+  aiChoices,
+  canHandToAi,
   canRemove,
   canRetry,
   canReturnReview,
+  canTakeBack,
   firstLine,
   indexTasks,
   myTaskAction,
@@ -29,6 +32,7 @@ import {
   pullRequestNumber,
   myTurns,
   recentTasks,
+  settlesReviewInStead,
   sharedRequirement,
   taskNumbers,
   tasksByColumn,
@@ -167,8 +171,70 @@ describe("group board view", () => {
     expect(myTaskAction(board03[3]!, ZHANGSAN, byId)).toBeNull();
     expect(pendingWaitTitles(board03[3]!, byId)).toEqual([]);
     expect(canReturnReview(board03[3]!, byId)).toBe(true);
+    // A person's work goes back too; work taken off the board does not.
     const personReview = task({ ...board03[3]!, reviews: [T1], waitsOn: [T1] });
-    expect(canReturnReview(personReview, byId)).toBe(false);
+    expect(canReturnReview(personReview, byId)).toBe(true);
+    const removed = indexTasks(
+      board03.map((entry) =>
+        entry.id === T1 ? { ...entry, archivedAt: "2026-12-04T02:00:00Z" } : entry,
+      ),
+    );
+    expect(canReturnReview(personReview, removed)).toBe(false);
+  });
+
+  it("lets a review's requester or the owner settle it for its AI or a reviewer who left", () => {
+    const aiReview = {
+      ...board03[3]!,
+      assignee: { type: "group-ai" as const },
+      requestedBy: XIAOWANG,
+    };
+    const board = board03.map((entry) => (entry.id === T4 ? aiReview : entry));
+    const byId = indexTasks(board);
+    expect(settlesReviewInStead(aiReview, XIAOWANG, ZHANGSAN, byId, members)).toBe(true);
+    expect(settlesReviewInStead(aiReview, ZHANGSAN, ZHANGSAN, byId, members)).toBe(true);
+    expect(settlesReviewInStead(aiReview, LISI, ZHANGSAN, byId, members)).toBe(false);
+    const lisiReview = board03[3]!;
+    expect(settlesReviewInStead(lisiReview, ZHANGSAN, ZHANGSAN, indexTasks(board03), members)).toBe(
+      false,
+    );
+    const withoutLisi = members.filter((member) => member.id !== LISI);
+    expect(
+      settlesReviewInStead(lisiReview, ZHANGSAN, ZHANGSAN, indexTasks(board03), withoutLisi),
+    ).toBe(true);
+    // A review passed after its AI failed is not retried.
+    const failedThenPassed = { ...aiReview, column: "done" as const, progress: failedRound(0) };
+    expect(canRetry(failedThenPassed, ZHANGSAN, ZHANGSAN)).toBe(false);
+    expect(canRetry({ ...failedThenPassed, column: "review" }, ZHANGSAN, ZHANGSAN)).toBe(true);
+    expect(nextStep(aiReview, byId, ZHANGSAN)).toEqual({ kind: "ai-review" });
+    expect(nextStep(board[2]!, byId, ZHANGSAN)).toEqual({ kind: "ai-review" });
+    // Its AI ended the round without a verdict: its requester settles it.
+    const undecided = {
+      ...aiReview,
+      progress: { ...failedRound(0), stage: "awaiting-review" as const },
+    };
+    expect(nextStep(undecided, byId, ZHANGSAN)).toEqual({ kind: "review", reviewer: XIAOWANG });
+  });
+
+  it("waits for its review once a person delivered work someone accepts", () => {
+    const delivered = task({
+      id: "task-notes" as LanGroupTaskId,
+      title: "写发布说明",
+      kind: "work",
+      assignee: { type: "member", memberId: XIAOWANG },
+      column: "review",
+    });
+    const check = task({
+      id: "task-notes-check" as LanGroupTaskId,
+      title: "写发布说明",
+      kind: "review",
+      assignee: { type: "member", memberId: LISI },
+      reviews: [delivered.id],
+      column: "review",
+    });
+    const byId = indexTasks([delivered, check]);
+    expect(myTaskAction(delivered, XIAOWANG, byId)).toBeNull();
+    expect(myTaskAction(check, LISI, byId)).toBe("review");
+    expect(nextStep(delivered, byId, ZHANGSAN)).toEqual({ kind: "review", reviewer: LISI });
   });
 
   it("lets a person complete their own task once its waits are done", () => {
@@ -313,7 +379,7 @@ describe("group board view", () => {
     expect(waitingTitles(review, byId)).toEqual([]);
   });
 
-  it("lists who a task can go to, and lets only my own AI take my task", () => {
+  it("lists who a task can go to, and which AIs my own task can go to", () => {
     const withAi = members.map((member) =>
       member.id === LISI ? { ...member, ai: { status: "idle" as const } } : member,
     );
@@ -331,10 +397,49 @@ describe("group board view", () => {
       assignee: { type: "member", memberId: LISI },
       column: "todo",
     });
-    expect(canHandToMyAi(forLisi, LISI, withAi)).toBe(true);
-    expect(canHandToMyAi(forLisi, LISI, members)).toBe(false);
-    expect(canHandToMyAi(forLisi, XIAOWANG, withAi)).toBe(false);
-    expect(canHandToMyAi({ ...forLisi, column: "done" }, LISI, withAi)).toBe(false);
+    expect(canHandToAi(forLisi, LISI)).toBe(true);
+    expect(canHandToAi(forLisi, XIAOWANG)).toBe(false);
+    expect(canHandToAi({ ...forLisi, column: "done" }, LISI)).toBe(false);
+    expect(canHandToAi({ ...forLisi, archivedAt: "2026-12-04T03:00:00.000Z" }, LISI)).toBe(false);
+    const allAi = withAi.map((member) =>
+      member.id === XIAOWANG ? { ...member, ai: { status: "idle" as const } } : member,
+    );
+    expect(aiChoices(allAi, XIAOWANG)).toEqual([
+      { type: "member-ai", memberId: XIAOWANG },
+      { type: "group-ai" },
+      { type: "member-ai", memberId: LISI },
+    ]);
+    // Without an AI of my own, the group AI and the others' AIs are left.
+    expect(aiChoices(withAi, XIAOWANG)).toEqual([
+      { type: "group-ai" },
+      { type: "member-ai", memberId: LISI },
+    ]);
+
+    const handed: LanGroupTask = {
+      ...forLisi,
+      assignee: { type: "member-ai", memberId: XIAOWANG },
+      handedOnBy: LISI,
+    };
+    const progress = (stage: LanGroupJobStage, accepted: boolean) => ({
+      round: 0,
+      stage,
+      prUrl: null,
+      prTitle: null,
+      checks: "none" as const,
+      branch: null,
+      summary: null,
+      screenshots: [],
+      accepted,
+      updatedAt: "2026-12-04T02:00:00.000Z",
+    });
+    expect(canTakeBack(handed, LISI)).toBe(true);
+    expect(canTakeBack(handed, XIAOWANG)).toBe(false);
+    expect(canTakeBack({ ...handed, progress: progress("offered", false) }, LISI)).toBe(true);
+    expect(canTakeBack({ ...handed, progress: progress("declined", false) }, LISI)).toBe(true);
+    // Once the AI took the round it is its work; a failed round is retried or removed.
+    expect(canTakeBack({ ...handed, progress: progress("offered", true) }, LISI)).toBe(false);
+    expect(canTakeBack({ ...handed, progress: progress("failed", true) }, LISI)).toBe(false);
+    expect(canTakeBack({ ...handed, column: "doing" }, LISI)).toBe(false);
   });
 
   it("collects what waits for me and the newest tasks", () => {

@@ -28,7 +28,10 @@ import {
 } from "../../components/ui/select";
 import { Textarea } from "../../components/ui/textarea";
 import { sendLanGroupCommand } from "../client/hooks";
+import { profileLine } from "../shell/names";
 import { assigneeChoices, assigneeKey } from "./lanGroupBoard.logic";
+
+const NO_REVIEWER = "none";
 
 /**
  * "New task" on the board, "hand on when done" in a task's detail (the new task waits on that
@@ -55,29 +58,37 @@ export function LanGroupNewTaskDialog({
   const gt = useGT();
   const formId = useId();
   const original = editing?.task;
-  // A review stays with a person.
-  const choices = assigneeChoices(snapshot.members).filter(
-    (choice) => original?.kind !== "review" || choice.type === "member",
-  );
+  const choices = assigneeChoices(snapshot.members);
   const [title, setTitle] = useState(original?.title ?? "");
   const [details, setDetails] = useState(original?.details ?? "");
   const [criteria, setCriteria] = useState(original?.acceptanceCriteria.join("\n") ?? "");
   const [assignee, setAssignee] = useState<LanGroupAssignee>(
     original?.assignee ?? { type: "group-ai" },
   );
+  const [chosenReviewer, setReviewer] = useState<LanGroupAssignee | null>(null);
+  // Nobody accepts their own work.
+  const reviewer =
+    chosenReviewer !== null && assigneeKey(chosenReviewer) === assigneeKey(assignee)
+      ? null
+      : chosenReviewer;
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ready = title.trim() !== "" && !submitting;
 
   const someone = gt("someone who left", { $context: "a group member no longer in the group" });
+  const noReviewer = gt("No one", { $context: "nobody checks the task's work once it is done" });
   const label = (choice: LanGroupAssignee) => {
     if (choice.type === "group-ai") {
       return gt("Group AI", { $context: "the AI that belongs to a LAN group" });
     }
-    const name = snapshot.members.find((member) => member.id === choice.memberId)?.name ?? someone;
-    return choice.type === "member-ai"
-      ? gt("{name}'s AI", { name, $context: "a group member's own AI" })
-      : name;
+    const member = snapshot.members.find((entry) => entry.id === choice.memberId);
+    const name = member?.name ?? someone;
+    if (choice.type === "member-ai") {
+      return gt("{name}'s AI", { name, $context: "a group member's own AI" });
+    }
+    // Real name and job title tell apart people who share a display name.
+    const profile = member === undefined ? "" : profileLine(member);
+    return profile === "" ? name : `${name} (${profile})`;
   };
 
   const submit = async (event: FormEvent) => {
@@ -109,6 +120,7 @@ export function LanGroupNewTaskDialog({
         acceptanceCriteria,
         assignee,
         waitsOn: after === undefined ? [] : [after.id],
+        ...(reviewer === null ? {} : { reviewer }),
       });
       const created = result.taskIds?.[0];
       onClose();
@@ -195,6 +207,36 @@ export function LanGroupNewTaskDialog({
                 </span>
               ) : null}
             </div>
+            {original === undefined ? (
+              <div className="flex flex-col gap-1.5 text-sm font-medium">
+                {gt("Accepted by", { $context: "who checks a group task's work once it is done" })}
+                <Select
+                  value={reviewer === null ? NO_REVIEWER : assigneeKey(reviewer)}
+                  onValueChange={(key) => {
+                    setReviewer(choices.find((choice) => assigneeKey(choice) === key) ?? null);
+                  }}
+                >
+                  <SelectTrigger aria-label={gt("Who accepts the work")}>
+                    <SelectValue>{reviewer === null ? noReviewer : label(reviewer)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value={NO_REVIEWER}>{noReviewer}</SelectItem>
+                    {choices
+                      .filter((choice) => assigneeKey(choice) !== assigneeKey(assignee))
+                      .map((choice) => (
+                        <SelectItem key={assigneeKey(choice)} value={assigneeKey(choice)}>
+                          {label(choice)}
+                        </SelectItem>
+                      ))}
+                  </SelectPopup>
+                </Select>
+                <span className="text-xs font-normal text-muted-foreground">
+                  {gt(
+                    "The work counts as done once they pass it. An AI reviews it and passes it or sends it back with a reason.",
+                  )}
+                </span>
+              </div>
+            ) : null}
             {error !== null ? (
               <p role="alert" className="text-sm text-destructive-foreground">
                 {error}

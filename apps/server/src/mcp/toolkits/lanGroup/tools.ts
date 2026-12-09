@@ -6,6 +6,7 @@ import {
   LanGroupTaskId,
   OrchestratorMcpFailure,
   TrimmedNonEmptyString,
+  TrimmedString,
 } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as Schema from "effect/Schema";
@@ -84,4 +85,31 @@ const LanGroupProposeTaskChangeTool = Tool.make("lan_group_propose_task_change",
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideLanGroupJobThreads);
 
-export const LanGroupToolkit = Toolkit.make(LanGroupDelegateTool, LanGroupProposeTaskChangeTool);
+const LanGroupReviewVerdictTool = Tool.make("lan_group_review_verdict", {
+  description:
+    "Give your verdict on the LAN group review you are doing: `pass` when the work meets what it should, or `return` with a `reason` saying what is missing; that goes to whoever did the work for their next round. Only for a review task, once per round. Returns nothing, or why the group refused.",
+  parameters: Schema.Struct({
+    verdict: Schema.Literals(["pass", "return"]),
+    reason: Schema.optionalKey(
+      TrimmedString.check(Schema.isMaxLength(LAN_GROUP_RETURN_REASON_MAX_LENGTH)),
+    ),
+  }),
+  success: Schema.Struct({}),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    LanGroupJobThreads,
+    LanGroupUplink,
+  ],
+})
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideLanGroupJobThreads);
+
+export const LanGroupToolkit = Toolkit.make(
+  LanGroupDelegateTool,
+  LanGroupProposeTaskChangeTool,
+  LanGroupReviewVerdictTool,
+);

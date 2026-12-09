@@ -43,7 +43,6 @@ type Rule =
   | "owner"
   | "owner, or the member itself"
   | "the task's person"
-  | "the review's person"
   | "a desktop member, about its own AI"
   | "the machine running the job's AI"
   | "a desktop member, about its own task"
@@ -61,18 +60,22 @@ const PERMISSIONS: { readonly [Type in LanGroupCommandType]: Rule } = {
   "group.update": "owner",
   "invite.renew": "owner",
   "member.remove": "owner, or the member itself",
+  "profile.set": "any member",
   "task.complete": "the task's person",
-  "review.pass": "the review's person",
-  "review.return": "the review's person",
+  // The board checks the reviewer: its person, or for an AI's review its requester or the owner.
+  "review.pass": "any member",
+  "review.return": "any member",
   "ai.presence": "a desktop member, about its own AI",
   "job.decide": "the machine running the job's AI",
   "job.report": "the machine running the job's AI",
   "job-request.upsert": "the machine running the job's AI",
   "job.delegate": "the machine running the job's AI",
   "task-change.propose": "the machine running the job's AI",
+  "job.review": "the machine running the job's AI",
   // The board and the request store check who may act on the task or request itself.
   "task.create": "any member",
   "task.assignToMyAi": "a desktop member, about its own task",
+  "task.handToAi": "the task's person",
   "task.retry": "any member",
   "task.remove": "any member",
   "task.update": "any member",
@@ -92,6 +95,7 @@ const OWN_WRITES: ReadonlySet<LanGroupCommandType> = new Set<LanGroupCommandType
   "group.update",
   "invite.renew",
   "member.remove",
+  "profile.set",
   "ai.presence",
   "attachment.upload",
 ]);
@@ -169,11 +173,10 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
   const requireAssignee = Effect.fn("LanGroupHost.requireAssignee")(function* (
     caller: MemberState,
     taskId: LanGroupTaskId,
-    kind: "work" | "review",
   ) {
     const task = yield* board.getTask(caller.groupId, taskId);
     if (
-      task.kind !== kind ||
+      task.kind !== "work" ||
       task.assignee.type !== "member" ||
       task.assignee.memberId !== caller.memberId
     ) {
@@ -217,19 +220,8 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
         if (command.type === "member.remove" && command.memberId === caller.memberId) return;
         return yield* requireOwner(caller);
       case "the task's person":
-      case "the review's person":
-        if (
-          command.type !== "task.complete" &&
-          command.type !== "review.pass" &&
-          command.type !== "review.return"
-        ) {
-          return;
-        }
-        return yield* requireAssignee(
-          caller,
-          command.taskId,
-          rule === "the task's person" ? "work" : "review",
-        );
+        if (command.type !== "task.complete" && command.type !== "task.handToAi") return;
+        return yield* requireAssignee(caller, command.taskId);
       case "a desktop member, about its own AI":
         if (caller.client !== "desktop") return yield* forbidden("A browser runs no AI.");
         return;
@@ -241,6 +233,8 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
             return yield* requireAiRunner(caller, command.report.jobId);
           case "job-request.upsert":
             return yield* requireAiRunner(caller, command.request.jobId);
+          case "job.review":
+            return yield* requireAiRunner(caller, command.jobId);
           case "job.delegate":
           case "task-change.propose":
             return yield* requireAiRunner(caller, command.parentJobId);
@@ -249,7 +243,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       case "a desktop member, about its own task":
         if (caller.client !== "desktop") return yield* forbidden("A browser runs no AI.");
         if (command.type !== "task.assignToMyAi") return;
-        return yield* requireAssignee(caller, command.taskId, "work");
+        return yield* requireAssignee(caller, command.taskId);
       case "a member for chat files; for screenshots a machine whose AI has work in progress":
         if (command.type === "attachment.upload" && command.purpose === "message") return;
         return yield* requireWorkInProgress(caller);
@@ -343,9 +337,11 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       case "review.pass":
       case "review.return":
       case "task.assignToMyAi":
+      case "task.handToAi":
       case "task.retry":
       case "task.remove":
       case "job.delegate":
+      case "job.review":
         return { result: yield* board.handleCommand({ groupId, memberId, isOwner }, command) };
       case "job-request.upsert":
       case "job-request.answer":
@@ -423,6 +419,9 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
         yield* store.removeMember(groupId, command.memberId, "removed");
         return { result: {} };
       }
+      case "profile.set":
+        yield* store.setProfile(groupId, memberId, command.realName, command.jobTitle);
+        return { result: {} };
       case "ai.presence":
         yield* store.setAiPresence(groupId, memberId, command.offered, command.status);
         return { result: {} };

@@ -42,6 +42,14 @@ export const ensureLanGroupHostSchema = Effect.gen(function* () {
       PRIMARY KEY (group_id, member_id)
     )
   `;
+  // Added after the first release: the member's real name and job title.
+  const memberColumns = yield* sql<{ readonly name: string }>`PRAGMA table_info(lan_group_members)`;
+  if (!memberColumns.some((column) => column.name === "real_name")) {
+    yield* sql`ALTER TABLE lan_group_members ADD COLUMN real_name TEXT`;
+  }
+  if (!memberColumns.some((column) => column.name === "job_title")) {
+    yield* sql`ALTER TABLE lan_group_members ADD COLUMN job_title TEXT`;
+  }
   yield* sql`
     CREATE TABLE IF NOT EXISTS lan_group_messages (
       group_id TEXT NOT NULL,

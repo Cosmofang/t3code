@@ -112,6 +112,8 @@ interface MemberRow {
   readonly read_seq: number;
   readonly joined_at: string;
   readonly removed_at: string | null;
+  readonly real_name: string | null;
+  readonly job_title: string | null;
 }
 
 interface MessageRow {
@@ -261,6 +263,12 @@ export class LanGroupHostStore extends Context.Service<
       groupId: LanGroupId,
       memberId: LanGroupMemberId,
     ) => Effect.Effect<void, LanGroupError>;
+    readonly setProfile: (
+      groupId: LanGroupId,
+      memberId: LanGroupMemberId,
+      realName: string | null,
+      jobTitle: string | null,
+    ) => Effect.Effect<void, LanGroupError>;
     readonly setAiPresence: (
       groupId: LanGroupId,
       memberId: LanGroupMemberId,
@@ -377,6 +385,8 @@ const make = Effect.gen(function* () {
       client: row.client === "browser" ? "browser" : "desktop",
       online,
       joinedAt: row.joined_at,
+      ...(row.real_name === null ? {} : { realName: row.real_name }),
+      ...(row.job_title === null ? {} : { jobTitle: row.job_title }),
       ai:
         row.client === "desktop" && row.ai_offered === 1
           ? { status: online ? aiStatus(row.ai_status) : "offline" }
@@ -952,6 +962,15 @@ const make = Effect.gen(function* () {
     connectionClosed: Effect.fn("LanGroupHostStore.connectionClosed")(
       function* (groupId, memberId) {
         yield* changeConnections(groupId, memberId, -1);
+      },
+    ),
+    setProfile: Effect.fn("LanGroupHostStore.setProfile")(
+      function* (groupId, memberId, realName, jobTitle) {
+        yield* sql`
+          UPDATE lan_group_members SET real_name = ${realName}, job_title = ${jobTitle}
+          WHERE group_id = ${groupId} AND member_id = ${memberId}
+        `.pipe(storeFailure("save the profile"));
+        yield* publishMember(groupId, memberId);
       },
     ),
     setAiPresence: Effect.fn("LanGroupHostStore.setAiPresence")(

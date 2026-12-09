@@ -58,8 +58,45 @@ function roundLines(job: LanGroupJob): Array<string> {
   }
 }
 
+const sameLines = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
+  a.length === b.length && a.every((line, index) => line === b[index]);
+
+/**
+ * What the thread of a review job is told: the review, the work as delivered, and to give a
+ * verdict with the tool rather than change the work. `again`: the work came back fixed.
+ */
+function reviewPrompt(job: LanGroupJob, work: NonNullable<LanGroupJob["review"]>, again: boolean) {
+  return [
+    again
+      ? `The work you sent back for "${job.task.title}" was fixed. Review it again.`
+      : `You are reviewing work for the LAN group "${job.groupName}". ${job.requestedBy.name} asked for the review.`,
+    "",
+    ...taskLines(job.task),
+    "",
+    "The work it checks:",
+    ...work.flatMap((item) => [
+      "",
+      `- ${item.title}`,
+      ...(item.prUrl === null ? [] : [`  Pull request: ${item.prUrl}`]),
+      ...(item.branch === null ? [] : [`  Branch: ${item.branch}`]),
+      ...(item.summary === null ? [] : [`  What its author said they did: ${item.summary}`]),
+      ...(sameLines(item.acceptanceCriteria, job.task.acceptanceCriteria)
+        ? []
+        : item.acceptanceCriteria.map((criterion) => `  Done when: ${criterion}`)),
+    ]),
+    ...(job.baseBranch === null || again
+      ? []
+      : ["", `This worktree starts from ${job.baseBranch}, the branch of the work.`]),
+    "",
+    "First fetch the work's branch and look at its latest commit; the work may have changed since this worktree was made. Check the delivered work against each item it should meet: read the changes, and run the project's checks where that helps. Do not change, commit or push anything; you only review.",
+    "",
+    "Then give your verdict with the `lan_group_review_verdict` tool: `pass` when the work meets every item, or `return` with a reason that says what is missing, which goes to whoever did the work. If there is nothing you can inspect, return it saying what you need. Then end your turn with a short summary of your verdict.",
+  ].join("\n");
+}
+
 /** The first message of the thread that does a job. */
 export function jobPrompt(job: LanGroupJob): string {
+  if (job.review !== undefined) return reviewPrompt(job, job.review, false);
   return [
     `You are taking a task from the LAN group "${job.groupName}". ${job.requestedBy.name} asked for it.`,
     "",
@@ -89,6 +126,7 @@ const sameTask = (a: LanGroupJob["task"], b: LanGroupJob["task"]) =>
  * reason, a retry, or a new offer), and the task as it reads now when it changed since `before`.
  */
 export function nextRoundPrompt(job: LanGroupJob, before: LanGroupJob["task"]): string {
+  if (job.review !== undefined) return reviewPrompt(job, job.review, true);
   const title = `"${job.task.title}" (round ${job.round + 1})`;
   const why = {
     returned: [`The reviewer sent ${title} back:`, "", job.returnReason ?? ""],
@@ -377,18 +415,19 @@ export function chatPrompt(input: {
     "Members:",
     ...members.map(
       (member) =>
-        `- ${member.name} (id: ${member.id}${member.role === "owner" ? ", owner" : ""}${member.ai === null ? "" : ", has their own AI"})`,
+        `- ${member.name} (id: ${member.id}${member.realName === undefined ? "" : `, real name ${member.realName}`}${member.jobTitle === undefined ? "" : `, job title ${member.jobTitle}`}${member.role === "owner" ? ", owner" : ""}${member.ai === null ? "" : ", has their own AI"})`,
     ),
     "",
     "Answer with one JSON object and nothing else:",
     '{"reply": "<your chat reply, a few sentences, in the language of the request>", "draft": null}',
     "",
-    "When the request asks you to plan, split or organize work, put a plan in draft instead of null:",
+    "When the request asks for work to be done (something built, changed, fixed, written or checked), or asks you to plan, split or organize work, put a plan in draft instead of null. Questions and chat keep draft null:",
     '{"title": "<the requirement>", "tasks": [{"ref": "t1", "title": "...", "details": "...", "acceptanceCriteria": ["..."], "kind": "work", "assignee": "group-ai", "waitsOn": [], "reviews": []}]}',
     "",
     "Rules for a plan:",
     '- assignee is "group-ai", "member:<id>" for a person, or "member-ai:<id>" for the own AI of a member who has one.',
-    "- Code changes go to an AI. Decisions, data and checking go to people.",
+    "- When the request says who should do a task (a person, someone's AI, or you), give it to them.",
+    "- Otherwise code changes go to an AI. Decisions, data and checking go to people.",
     "- waitsOn lists the refs of tasks that must be done first.",
     '- A task with kind "review" is a person checking AI work: reviews lists the work tasks it checks, and it waits on them.',
     "- When a review task checks a task, other work that needs that task waits on the review task instead.",
