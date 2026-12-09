@@ -958,6 +958,9 @@ it.effect("answers @group AI with a reply and a draft, and turns @someone's AI i
   run(({ world }) =>
     Effect.gen(function* () {
       const ai = yield* buildAi;
+      world.members = world.members.map((entry) =>
+        entry.id === XIAOWANG ? { ...entry, realName: "王小明", jobTitle: "测试" } : entry,
+      );
       world.modelAnswer = JSON.stringify({
         reply: "拆好了，请群主确认。",
         draft: {
@@ -982,6 +985,7 @@ it.effect("answers @group AI with a reply and a draft, and turns @someone's AI i
       yield* ai.drain;
       assert.include(world.prompts[0], "@群AI 把导出 Excel 拆成任务");
       assert.include(world.prompts[0], `李四 (id: ${LISI}, has their own AI)`);
+      assert.include(world.prompts[0], `小王 (id: ${XIAOWANG}, real name 王小明, job title 测试)`);
       const draft = world.drafts[0]!;
       assert.strictEqual(draft.requestedBy, OWNER);
       assert.strictEqual(draft.sourceMessageId, asked.id);

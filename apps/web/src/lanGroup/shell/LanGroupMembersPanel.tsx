@@ -11,7 +11,14 @@ import { cn } from "../../lib/utils";
 import { currentStage, recentTasks } from "../board/lanGroupBoard.logic";
 import { AssigneeLabel } from "../board/LanGroupTaskMarks";
 import { MemberMark, PresenceLabel, type LanGroupPresence } from "./memberBits";
-import { groupAiName, groupAiStatus, memberAiName, memberAiStatus, memberName } from "./names";
+import {
+  groupAiName,
+  groupAiStatus,
+  memberAiName,
+  memberAiStatus,
+  memberName,
+  profileLine,
+} from "./names";
 
 /** Each AI in the group, the group's first, with whose computer and account it runs on. */
 export function useGroupAis(snapshot: LanGroupSnapshot): ReadonlyArray<{
@@ -80,7 +87,14 @@ export function LanGroupMembersPanel({
         {snapshot.members.map((member) => (
           <li key={member.id} className="flex min-h-10 items-center gap-2.5 text-sm">
             <MemberMark name={member.name} />
-            <span className="min-w-0 truncate">{member.name}</span>
+            <span className="flex min-w-0 flex-col">
+              <span className="truncate">{member.name}</span>
+              {profileLine(member) ? (
+                <span className="truncate text-xs text-muted-foreground">
+                  {profileLine(member)}
+                </span>
+              ) : null}
+            </span>
             {member.id === snapshot.group.ownerMemberId ? (
               <Badge size="sm" variant="secondary">
                 <T context="the person who hosts a LAN group">Owner</T>
