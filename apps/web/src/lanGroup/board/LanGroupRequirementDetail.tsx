@@ -267,8 +267,8 @@ export function LanGroupRequirementDetail({
           {rows.length === 0 ? (
             <p className="text-xs text-muted-foreground">{gt("No tasks yet.")}</p>
           ) : (
-            <div className="rounded-lg border border-border bg-card text-xs">
-              <div className="grid grid-cols-[minmax(0,1fr)_6rem_5.5rem] items-center gap-2 px-2.5 py-1 text-2xs text-muted-foreground">
+            <div className="overflow-x-auto rounded-lg border border-border bg-card text-xs">
+              <div className="grid grid-cols-[minmax(8rem,1fr)_4.5rem_5rem] items-center gap-2 px-2.5 py-1 text-2xs text-muted-foreground">
                 <span>{gt("Task", { $context: "plan column" })}</span>
                 <span>{gt("Does it", { $context: "plan column" })}</span>
                 <span>{gt("Review", { $context: "plan column" })}</span>
@@ -286,9 +286,13 @@ export function LanGroupRequirementDetail({
                                 aria-hidden
                                 className="size-3.5 shrink-0 text-muted-foreground"
                               />
-                              <span className="truncate font-medium">{row.requirement.title}</span>
-                              <span className="shrink-0 truncate text-2xs text-muted-foreground">
-                                {subTitle(row.requirement)}
+                              <span className="flex min-w-0 flex-col">
+                                <span className="truncate font-medium">
+                                  {row.requirement.title}
+                                </span>
+                                <span className="text-2xs text-muted-foreground">
+                                  {subTitle(row.requirement)}
+                                </span>
                               </span>
                             </>
                           ),
@@ -429,7 +433,7 @@ function PlanRowView({
   return (
     <div
       className={cn(
-        "group relative grid grid-cols-[minmax(0,1fr)_6rem_5.5rem] items-center gap-2 border-t border-border px-2.5 py-1",
+        "group relative grid grid-cols-[minmax(8rem,1fr)_4.5rem_5rem] items-center gap-2 border-t border-border px-2.5 py-1",
         row.kind === "sub" && "bg-muted/40",
       )}
     >

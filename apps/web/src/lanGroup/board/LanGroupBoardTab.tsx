@@ -206,7 +206,7 @@ export function LanGroupBoardTab({ groupId, view, selected, onSelect }: LanGroup
   const panel = detail();
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 gap-2 p-4">
+    <div className="@container relative flex min-h-0 min-w-0 flex-1 gap-2 p-4">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <FilterChip active={filter === "all"} onClick={() => setFilter("all")}>
@@ -253,7 +253,7 @@ export function LanGroupBoardTab({ groupId, view, selected, onSelect }: LanGroup
             onBack={() => setShowArchive(false)}
           />
         ) : (
-          <div className="grid min-h-0 min-w-0 flex-1 grid-cols-4 gap-2 overflow-x-auto">
+          <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(4,minmax(15rem,1fr))] gap-2 overflow-x-auto">
             {BOARD_COLUMN_ORDER.map((column) => {
               const inColumn = visible.filter((card) => card.rollup.column === column);
               return (
@@ -313,7 +313,7 @@ export function LanGroupBoardTab({ groupId, view, selected, onSelect }: LanGroup
       {panel !== null && !showArchive ? (
         <aside
           aria-label={gt("Details", { $context: "the group board's right panel" })}
-          className="flex w-[min(30rem,34%)] shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-background"
+          className="absolute inset-y-4 right-4 z-10 flex w-[min(28rem,100cqw)] shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-background shadow-xl @min-[44rem]:static @min-[44rem]:shadow-none"
         >
           {panel}
         </aside>

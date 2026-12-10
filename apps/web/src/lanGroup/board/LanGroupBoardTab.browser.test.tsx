@@ -210,7 +210,7 @@ function Board({ initial }: { readonly initial: LanGroupTaskId | LanGroupBoardSe
     typeof initial === "string" ? { type: "task", taskId: initial } : initial,
   );
   return (
-    <div className="flex h-[820px] w-[1180px]">
+    <div className="flex h-[820px] w-[1180px] max-w-full">
       <LanGroupBoardTab groupId={GROUP} view={view} selected={selected} onSelect={setSelected} />
     </div>
   );
@@ -597,7 +597,7 @@ describe("LanGroupBoardTab", () => {
   it("puts one card per requirement in its column, with what matters most on its face", async () => {
     using _group = fakeGroup("zhangsan", false, asIs, asIs);
     await page.viewport(1240, 860);
-    await using _screen = await render(<Board initial={null} />);
+    await using screen = await render(<Board initial={null} />);
 
     const todo = page.getByRole("region", { name: "To do" });
     const doing = page.getByRole("region", { name: "In progress" });
@@ -612,8 +612,7 @@ describe("LanGroupBoardTab", () => {
     // 小王 offers no AI, so the login page is stuck: one red line.
     await expect.element(todo.getByText("登录页改版", { exact: true })).toBeVisible();
     await expect.element(todo.getByText("小王's AI can't start work")).toBeVisible();
-    // Standalone tasks get their own cards.
-    await expect.element(todo.getByText("整理财务部历史 CSV 样本")).toBeVisible();
+    await expect.element(screen.getByText("整理财务部历史 CSV 样本")).not.toBeInTheDocument();
     await expect.element(done.getByText("修复 CSV 表头乱码")).toBeVisible();
   });
 
@@ -757,13 +756,46 @@ describe("LanGroupBoardTab", () => {
     expect(scans).toBe(initial);
   });
 
-  it("keeps the columns beside the detail panel", async () => {
+  it("keeps card titles readable and scrolls the columns beside the open detail", async () => {
     using _group = fakeGroup("lisi", false, asIs, asIs);
-    await page.viewport(1240, 860);
-    await using screen = await render(<Board initial={TESTS} />);
+    await page.viewport(1280, 800);
+    await using screen = await render(
+      <div style={{ width: 1024 }}>
+        <Board initial={TESTS} />
+      </div>,
+    );
     await expect.element(detail()).toBeVisible();
-    const done = screen.getByRole("region", { name: "Done" }).element().getBoundingClientRect();
-    expect(done.right).toBeLessThanOrEqual(detail().element().getBoundingClientRect().left);
+    const doing = screen.getByRole("region", { name: "In progress" });
+    const columns = doing.element().parentElement!;
+    expect(doing.element().clientWidth).toBeGreaterThanOrEqual(240);
+    expect(
+      doing.getByText("导出功能 · Sub-requirement").element().clientWidth,
+    ).toBeGreaterThanOrEqual(72);
+    expect(doing.getByText("上线 · Sub-requirement").element().clientWidth).toBeGreaterThanOrEqual(
+      72,
+    );
+    const done = screen.getByRole("region", { name: "Done" }).element();
+    done.scrollIntoView({ inline: "end" });
+    expect(columns.scrollLeft).toBeGreaterThan(0);
+    expect(done.getBoundingClientRect().right).toBeLessThanOrEqual(
+      detail().element().getBoundingClientRect().left,
+    );
+  });
+
+  it("shows task and sub-requirement names in the narrow board's plan", async () => {
+    using _group = fakeGroup("zhangsan", false, asIs, asIs);
+    await page.viewport(1280, 800);
+    await using screen = await render(
+      <div style={{ width: 1024 }}>
+        <Board initial={null} />
+      </div>,
+    );
+    await screen.getByText("订单支持 Excel 导出", { exact: true }).click();
+    for (const name of ["导出功能", "上线", "确认导出字段", "改导出代码"]) {
+      const title = detail().getByText(name, { exact: true });
+      await expect.element(title).toBeVisible();
+      expect(title.element().clientWidth, name).toBeGreaterThanOrEqual(title.element().scrollWidth);
+    }
   });
 
   it("resumes attaching documents to the created task after a failure", async () => {

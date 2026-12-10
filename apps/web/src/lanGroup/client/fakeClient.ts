@@ -150,6 +150,7 @@ const requirements: LanGroupRequirement[] = [
   requirement({
     id: R_EXPORT,
     parentId: R_EXCEL,
+    draftId: "draft-excel" as LanGroupDraftId,
     title: "导出功能",
     requestedBy: ZHANGSAN,
     reviewer: { type: "member", memberId: LISI },
@@ -158,6 +159,7 @@ const requirements: LanGroupRequirement[] = [
   requirement({
     id: R_LAUNCH,
     parentId: R_EXCEL,
+    draftId: "draft-excel" as LanGroupDraftId,
     title: "上线",
     requestedBy: ZHANGSAN,
     waitsOn: [R_EXPORT],
@@ -178,7 +180,6 @@ const T_EMPTY = "task-empty-data" as LanGroupTaskId;
 const T_NOTES = "task-notes" as LanGroupTaskId;
 const T_RELEASE = "task-release" as LanGroupTaskId;
 const T_LOGIN = "task-login" as LanGroupTaskId;
-const T_SAMPLES = "task-samples" as LanGroupTaskId;
 const T_HEADER = "task-csv-header" as LanGroupTaskId;
 
 const tasks: LanGroupTask[] = [
@@ -282,13 +283,6 @@ const tasks: LanGroupTask[] = [
     title: "按新设计稿改登录页",
     assignee: { type: "member-ai", memberId: XIAOWANG },
     review: { mode: "reviewer", reviewer: { type: "member", memberId: LISI } },
-    requestedBy: LISI,
-    column: "todo",
-  }),
-  task({
-    id: T_SAMPLES,
-    title: "整理财务部历史 CSV 样本",
-    assignee: { type: "member", memberId: XIAOWANG },
     requestedBy: LISI,
     column: "todo",
   }),

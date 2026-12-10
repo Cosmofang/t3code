@@ -91,7 +91,8 @@ export function LanGroupBoardCard({
 
   const rowEnd = (row: CardRow) => {
     const note = rowNote(row);
-    if (note !== null) return <span className="shrink-0 text-muted-foreground">{note}</span>;
+    if (note !== null)
+      return <span className="max-w-[45%] wrap-anywhere text-muted-foreground">{note}</span>;
     const who = rowWho(row);
     return who === undefined ? null : (
       <AssigneeTag assignee={who} members={members} me={me} className="max-w-[45%] shrink-0" />

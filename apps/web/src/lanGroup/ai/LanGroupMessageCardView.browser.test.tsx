@@ -37,6 +37,7 @@ it("has the person left to pick chosen, confirms the draft into one line, and op
   const onOpenTask = vi.fn();
   await using screen = await render(<Cards onOpenTask={onOpenTask} />);
 
+  await expect.element(screen.getByText(/Sent out 6 tasks · confirmed by 张三 at/)).toBeVisible();
   await expect.element(screen.getByText("整理财务部历史 CSV 样本")).toBeVisible();
   // 李四 asked for it; 张三, the owner, may confirm it too.
   await expect.element(screen.getByText("Waiting for 李四 to confirm")).toBeVisible();
