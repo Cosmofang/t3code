@@ -22,6 +22,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import {
+  LanGroupAiActions,
   LanGroupAiChat,
   LanGroupJobRequests,
   LanGroupJobs,
@@ -55,8 +56,14 @@ type Rule =
 const PERMISSIONS: { readonly [Type in LanGroupCommandType]: Rule } = {
   "message.send": "any member",
   "read.mark": "any member",
-  "draft.confirm": "owner",
-  "draft.discard": "owner",
+  // The board checks the draft's requester or the group owner.
+  "draft.confirm": "any member",
+  "draft.discard": "any member",
+  "draft.update": "any member",
+  // The card's deciders; what it runs is checked again as the one who clicked.
+  "ai-action.apply": "any member",
+  "ai-action.cancel": "any member",
+  "ai-action.undo": "any member",
   "group.update": "owner",
   "invite.renew": "owner",
   "member.remove": "owner, or the member itself",
@@ -116,7 +123,7 @@ const OWN_WRITES: ReadonlySet<LanGroupCommandType> = new Set<LanGroupCommandType
 
 /**
  * Commands that cannot make an AI task or review ready, or stop being ready, so no offer scan
- * follows them. Tasks an @ or a work plan creates are offered by the AI line itself.
+ * follows them. What a group AI card runs goes through dispatch one command at a time.
  */
 const KEEPS_READINESS: ReadonlySet<LanGroupCommandType> = new Set<LanGroupCommandType>([
   "read.mark",
@@ -126,10 +133,11 @@ const KEEPS_READINESS: ReadonlySet<LanGroupCommandType> = new Set<LanGroupComman
   "invite.renew",
   "job-request.upsert",
   "job-request.answer",
+  "message.send",
+  "draft.update",
+  "ai-action.cancel",
 ]);
-export const changesReadiness = (command: LanGroupCommand) =>
-  !KEEPS_READINESS.has(command.type) &&
-  !(command.type === "message.send" && command.workPlan === undefined);
+export const changesReadiness = (command: LanGroupCommand) => !KEEPS_READINESS.has(command.type);
 
 /** Groups whose command lock this fiber holds: a command leading to another never waits on itself. */
 const HeldGroupLocks = Context.Reference<ReadonlySet<string>>(
@@ -170,6 +178,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
   const jobRequests = yield* LanGroupJobRequests;
   const taskChanges = yield* LanGroupTaskChanges;
   const aiChat = yield* LanGroupAiChat;
+  const aiActions = yield* LanGroupAiActions;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const sql = yield* SqlClient.SqlClient;
   const scope = yield* Effect.scope;
@@ -343,7 +352,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
         return {
           result: { messageId: message.id },
           followUp: Effect.andThen(
-            aiChat.onHumanMessage(groupId, message, command.workPlan),
+            aiChat.onHumanMessage(groupId, message),
             jobRequests.onHumanMessage(groupId, message),
           ),
         };
@@ -368,6 +377,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       }
       case "draft.confirm":
       case "draft.discard":
+      case "draft.update":
       case "task.complete":
       case "review.pass":
       case "review.return":
@@ -396,6 +406,10 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       case "job-request.upsert":
       case "job-request.answer":
         return { result: yield* jobRequests.handleCommand({ groupId, memberId }, command) };
+      case "ai-action.apply":
+      case "ai-action.cancel":
+      case "ai-action.undo":
+        return { result: yield* aiActions.handleCommand({ groupId, memberId }, command) };
       case "task.update":
       case "task.delete":
       case "task-change.propose":
@@ -555,6 +569,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
     const { requirements, tasks, drafts } = yield* board.snapshot(caller.groupId);
     const jobRequestList = yield* jobRequests.list(caller.groupId);
     const taskChangeList = yield* taskChanges.list(caller.groupId);
+    const aiActionList = yield* aiActions.list(caller.groupId);
     return {
       group: view.group,
       me: caller.memberId,
@@ -565,6 +580,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       drafts,
       jobRequests: jobRequestList,
       taskChanges: taskChangeList,
+      aiActions: aiActionList,
       lastSeq: view.lastSeq,
       readSeq: view.readSeq,
       inviteUrl: caller.role === "owner" ? yield* inviteUrl(caller.groupId) : null,

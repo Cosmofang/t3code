@@ -6,6 +6,7 @@ import {
   LanGroupAttachmentId,
   lanGroupBoardIndex,
   LanGroupCommand,
+  type LanGroupDraftSubRequirement,
   type LanGroupDraftTask,
   LanGroupError,
   type LanGroupEvent,
@@ -130,32 +131,61 @@ const work = (
   ref: string,
   assignee: LanGroupDraftTask["assignee"],
   waitsOn: ReadonlyArray<string> = [],
+  extra: Partial<LanGroupDraftTask> = {},
 ): LanGroupDraftTask => ({
   ref,
   title: `Task ${ref}`,
   details: "",
   acceptanceCriteria: [],
-  kind: "work",
   assignee,
+  review: { mode: "with-parent" },
+  subRequirement: null,
   waitsOn,
-  reviews: [],
+  ...extra,
 });
 
-const review = (ref: string, reviews: ReadonlyArray<string>): LanGroupDraftTask => ({
-  ...work(ref, { type: "member", memberId: LISI }, reviews),
-  kind: "review",
-  reviews,
-});
+const NO_SOURCE = { discussion: null, docs: [] };
 
-// The prototype's plan: 小王 confirms fields, the group AI writes the export, 李四's AI adds tests,
-// 李四 reviews the tests, and a release waits on that review.
-const EXCEL_PLAN: ReadonlyArray<LanGroupDraftTask> = [
-  work("fields", { type: "member", memberId: XIAOWANG }),
-  work("export", { type: "group-ai" }, ["fields"]),
-  work("tests", { type: "member-ai", memberId: LISI }, ["export"]),
-  review("check", ["tests"]),
-  work("release", { type: "group-ai" }, ["check"]),
-];
+// The prototype's plan: an export sub-requirement (小王 picks the fields, the group AI writes the
+// export) the owner reviews as a whole, tests by 李四's AI that 李四 reviews, and a release
+// sub-requirement that waits for the export to pass.
+const EXCEL_DRAFT = {
+  title: "Export to Excel",
+  requestedBy: OWNER,
+  sourceMessageId: null,
+  source: NO_SOURCE,
+  subRequirements: [
+    {
+      ref: "s-export",
+      title: "Export",
+      reviewer: { type: "member", memberId: OWNER },
+      waitsOn: [],
+    },
+    {
+      ref: "s-ship",
+      title: "Ship",
+      reviewer: { type: "member", memberId: OWNER },
+      waitsOn: ["s-export"],
+    },
+  ],
+  tasks: [
+    work("fields", { type: "member", memberId: XIAOWANG }, [], { subRequirement: "s-export" }),
+    work("export", { type: "group-ai" }, ["fields"], { subRequirement: "s-export" }),
+    work("tests", { type: "member-ai", memberId: LISI }, ["export"], {
+      review: { mode: "reviewer", reviewer: { type: "member", memberId: LISI } },
+    }),
+    work("release", { type: "group-ai" }, [], { subRequirement: "s-ship" }),
+  ],
+} satisfies Parameters<LanGroupBoard["Service"]["createDraft"]>[1];
+
+const draftOf = (tasks: ReadonlyArray<LanGroupDraftTask>, title = "Plan") => ({
+  title,
+  requestedBy: OWNER,
+  sourceMessageId: null,
+  source: NO_SOURCE,
+  subRequirements: [] as ReadonlyArray<LanGroupDraftSubRequirement>,
+  tasks,
+});
 
 const progress = (
   round: number,
@@ -263,74 +293,69 @@ const onBoard = (name: string) =>
 const person = (memberId: LanGroupMemberId): LanGroupAssignee => ({ type: "member", memberId });
 
 it.layer(layer)("LanGroupBoard", (it) => {
-  it.effect("turns a confirmed draft into one requirement; its reviews review the work", () =>
+  it.effect("turns a confirmed draft into a requirement with its sub-requirements, once", () =>
     Effect.gen(function* () {
       const board = yield* LanGroupBoard;
       const groupId = LanGroupId.make("group-draft");
       const draft = yield* board.createDraft(groupId, {
+        ...EXCEL_DRAFT,
         title: " Export to Excel ",
         requestedBy: LISI,
-        sourceMessageId: null,
-        tasks: EXCEL_PLAN,
       });
       assert.strictEqual(draft.status, "pending");
       assert.strictEqual(draft.title, "Export to Excel");
       let snapshot = yield* board.snapshot(groupId);
       assert.deepStrictEqual([snapshot.tasks, snapshot.requirements], [[], []]);
-      assert.deepStrictEqual(yield* board.readyAiTasks(groupId), []);
 
-      const notOwner = yield* Effect.flip(
-        board.handleCommand(caller(groupId, LISI), { type: "draft.confirm", draftId: draft.id }),
+      // Its requester confirms it, not only the owner; nobody else may.
+      const stranger = yield* Effect.flip(
+        board.handleCommand(caller(groupId, XIAOWANG), {
+          type: "draft.confirm",
+          draftId: draft.id,
+        }),
       );
-      assert.strictEqual(notOwner.code, "forbidden");
-
+      assert.strictEqual(stranger.code, "forbidden");
       const before = published.length;
-      yield* board.handleCommand(caller(groupId, OWNER), {
+      yield* board.handleCommand(caller(groupId, LISI), {
         type: "draft.confirm",
         draftId: draft.id,
       });
       snapshot = yield* board.snapshot(groupId);
-      const [requirement] = snapshot.requirements;
-      assert.strictEqual(snapshot.requirements.length, 1);
+      const top = snapshot.requirements.find((entry) => entry.parentId === null)!;
+      const sub = (title: string) => snapshot.requirements.find((entry) => entry.title === title)!;
       assert.deepStrictEqual(
-        [requirement!.title, requirement!.requestedBy, requirement!.ownerId, requirement!.draftId],
-        ["Export to Excel", LISI, LISI, draft.id],
+        [top.title, top.requestedBy, top.ownerId, top.reviewer, top.draftId],
+        ["Export to Excel", LISI, LISI, person(LISI), draft.id],
       );
-      // The review is no task of its own any more.
       assert.deepStrictEqual(
-        snapshot.tasks.map((task) => [task.title, task.order, task.requirementId, task.column]),
+        [sub("Export").parentId, sub("Export").reviewer, sub("Ship").waitsOn],
+        [top.id, person(OWNER), [sub("Export").id]],
+      );
+      assert.deepStrictEqual(
+        snapshot.tasks.map((task) => [task.title, task.requirementId, task.order, task.review]),
         [
-          ["Task fields", 0, requirement!.id, "todo"],
-          ["Task export", 1, requirement!.id, "todo"],
-          ["Task tests", 2, requirement!.id, "todo"],
-          ["Task release", 3, requirement!.id, "todo"],
+          ["Task fields", sub("Export").id, 0, { mode: "with-parent" }],
+          ["Task export", sub("Export").id, 1, { mode: "with-parent" }],
+          ["Task tests", top.id, 0, { mode: "reviewer", reviewer: person(LISI) }],
+          ["Task release", sub("Ship").id, 0, { mode: "with-parent" }],
         ],
       );
-      const byTitle = new Map(snapshot.tasks.map((task) => [task.title, task]));
       const titleOf = (id: string) => snapshot.tasks.find((task) => task.id === id)?.title;
-      // Its reviewer checks the tests; the rest is reviewed by who asked for it.
-      assert.deepStrictEqual(byTitle.get("Task tests")?.review, {
-        mode: "reviewer",
-        reviewer: person(LISI),
-      });
-      assert.deepStrictEqual(byTitle.get("Task fields")?.review, {
-        mode: "reviewer",
-        reviewer: person(LISI),
-      });
-      // Waiting on the review is waiting on the work it checks, which is done once it passes.
-      assert.deepStrictEqual(byTitle.get("Task release")?.waitsOn.map(titleOf), ["Task tests"]);
+      const byTitle = new Map(snapshot.tasks.map((task) => [task.title, task]));
+      assert.deepStrictEqual(byTitle.get("Task export")?.waitsOn.map(titleOf), ["Task fields"]);
+      const confirmed = snapshot.drafts.find((entry) => entry.id === draft.id)!;
+      assert.deepStrictEqual([confirmed.status, confirmed.confirmedBy], ["confirmed", LISI]);
       const events = published.slice(before).map(({ event }) => event.type);
       assert.strictEqual(events.filter((type) => type === "task.upserted").length, 4);
-      assert.strictEqual(events.filter((type) => type === "requirement.upserted").length, 1);
-      assert.strictEqual(events.filter((type) => type === "draft.upserted").length, 1);
+      assert.strictEqual(events.filter((type) => type === "requirement.upserted").length, 3);
 
-      // Confirming again adds nothing; it only sends the same out again.
+      // Confirming again, by the owner too, puts nothing new up.
       yield* board.handleCommand(caller(groupId, OWNER), {
         type: "draft.confirm",
         draftId: draft.id,
       });
       const again = yield* board.snapshot(groupId);
-      assert.strictEqual(again.requirements.length, 1);
+      assert.strictEqual(again.requirements.length, 3);
       assert.deepStrictEqual(
         again.tasks.map((task) => task.id),
         snapshot.tasks.map((task) => task.id),
@@ -338,18 +363,16 @@ it.layer(layer)("LanGroupBoard", (it) => {
     }),
   );
 
-  it.effect("refuses drafts that could never finish, and lets the owner discard them", () =>
+  it.effect("refuses drafts that could never finish or leave someone to pick", () =>
     Effect.gen(function* () {
       const board = yield* LanGroupBoard;
       const groupId = LanGroupId.make("group-invalid");
-      const attempt = (tasks: ReadonlyArray<LanGroupDraftTask>) =>
+      const attempt = (
+        tasks: ReadonlyArray<LanGroupDraftTask>,
+        subRequirements: ReadonlyArray<LanGroupDraftSubRequirement> = [],
+      ) =>
         Effect.gen(function* () {
-          const draft = yield* board.createDraft(groupId, {
-            title: "Plan",
-            requestedBy: OWNER,
-            sourceMessageId: null,
-            tasks,
-          });
+          const draft = yield* board.createDraft(groupId, { ...draftOf(tasks), subRequirements });
           const error = yield* Effect.flip(
             board.handleCommand(caller(groupId, OWNER), {
               type: "draft.confirm",
@@ -374,15 +397,37 @@ it.layer(layer)("LanGroupBoard", (it) => {
       assert.strictEqual(stranger.error.code, "invalid");
       const noAi = yield* attempt([work("a", { type: "member-ai", memberId: ZHAO })]);
       assert.strictEqual(noAi.error.code, "invalid");
-      const twoReviews = yield* attempt([
-        work("a", { type: "group-ai" }),
-        review("first", ["a"]),
-        { ...review("second", ["a"]), assignee: person(XIAOWANG) },
+      const nobody = yield* attempt([work("a", null)]);
+      assert.include(nobody.error.message, 'Pick who does "Task a"');
+      const noReviewer = yield* attempt(
+        [work("a", person(XIAOWANG), [], { subRequirement: "s" })],
+        [{ ref: "s", title: "Sub", reviewer: null, waitsOn: [] }],
+      );
+      assert.include(noReviewer.error.message, 'Pick who reviews "Sub"');
+      const ownWork = yield* attempt([
+        work("a", person(LISI), [], { review: { mode: "reviewer", reviewer: person(LISI) } }),
       ]);
-      assert.include(twoReviews.error.message, "two reviews");
+      assert.strictEqual(ownWork.error.code, "invalid");
 
       const { tasks, requirements } = yield* board.snapshot(groupId);
       assert.deepStrictEqual([tasks, requirements], [[], []]);
+      // Picking the missing person makes it confirmable; only its requester or the owner may.
+      const pick = {
+        type: "draft.update",
+        draftId: nobody.draft.id,
+        title: "Plan",
+        subRequirements: [],
+        tasks: [work("a", person(XIAOWANG))],
+      } as const;
+      const notTheirs = yield* Effect.flip(board.handleCommand(caller(groupId, XIAOWANG), pick));
+      assert.strictEqual(notTheirs.code, "forbidden");
+      yield* board.handleCommand(caller(groupId, OWNER), pick);
+      yield* board.handleCommand(caller(groupId, OWNER), {
+        type: "draft.confirm",
+        draftId: nobody.draft.id,
+      });
+      assert.strictEqual((yield* board.snapshot(groupId)).tasks.length, 1);
+
       yield* board.handleCommand(caller(groupId, OWNER), {
         type: "draft.discard",
         draftId: circle.draft.id,
@@ -1393,40 +1438,14 @@ it.layer(layer)("LanGroupBoard", (it) => {
     }),
   );
 
-  it.effect("carries a draft review's other waits over to the work it checks", () =>
-    Effect.gen(function* () {
-      const board = yield* LanGroupBoard;
-      const groupId = LanGroupId.make("group-review-waits");
-      const draft = yield* board.createDraft(groupId, {
-        title: "Plan",
-        requestedBy: OWNER,
-        sourceMessageId: null,
-        tasks: [
-          work("fields", person(XIAOWANG)),
-          work("code", { type: "group-ai" }),
-          { ...review("check", ["code"]), waitsOn: ["code", "fields"] },
-        ],
-      });
-      yield* board.handleCommand(caller(groupId, OWNER), {
-        type: "draft.confirm",
-        draftId: draft.id,
-      });
-      const { tasks } = yield* board.snapshot(groupId);
-      const byTitle = (title: string) => tasks.find((task) => task.title === title)!;
-      assert.deepStrictEqual(byTitle("Task code").waitsOn, [byTitle("Task fields").id]);
-    }),
-  );
-
   it.effect("refuses a task that waits on itself, from a draft too", () =>
     Effect.gen(function* () {
       const board = yield* LanGroupBoard;
       const groupId = LanGroupId.make("group-self-wait");
-      const draft = yield* board.createDraft(groupId, {
-        title: "Plan",
-        requestedBy: OWNER,
-        sourceMessageId: null,
-        tasks: [work("a", { type: "group-ai" }, ["a"])],
-      });
+      const draft = yield* board.createDraft(
+        groupId,
+        draftOf([work("a", { type: "group-ai" }, ["a"])]),
+      );
       const error = yield* Effect.flip(
         board.handleCommand(caller(groupId, OWNER), { type: "draft.confirm", draftId: draft.id }),
       );
@@ -1569,10 +1588,8 @@ it.layer(layer)("LanGroupBoard", (it) => {
       const board = yield* LanGroupBoard;
       const groupId = LanGroupId.make("group-draft-files");
       const draft = yield* board.createDraft(groupId, {
-        title: "Fix the export",
-        requestedBy: OWNER,
+        ...draftOf([work("fix", { type: "group-ai" })], "Fix the export"),
         sourceMessageId: "msg-plan" as LanGroupMessageId,
-        tasks: [work("fix", { type: "group-ai" }), review("check", ["fix"])],
       });
       yield* board.handleCommand(caller(groupId, OWNER), {
         type: "draft.confirm",
@@ -1630,12 +1647,7 @@ it.layer(layer)("LanGroupBoard", (it) => {
       Effect.gen(function* () {
         const board = yield* LanGroupBoard;
         const groupId = LanGroupId.make("group-undelivered");
-        const draft = yield* board.createDraft(groupId, {
-          title: "Export to Excel",
-          requestedBy: OWNER,
-          sourceMessageId: null,
-          tasks: EXCEL_PLAN,
-        });
+        const draft = yield* board.createDraft(groupId, EXCEL_DRAFT);
         beforePublish = () => Effect.fail(new LanGroupError({ message: "Delivery failed." }));
         const failed = yield* Effect.flip(
           board.handleCommand(caller(groupId, OWNER), { type: "draft.confirm", draftId: draft.id }),
@@ -2029,7 +2041,7 @@ it.layer(layer)("LanGroupBoard", (it) => {
       const delegate = (
         parent: LanGroupTask,
         callId: string,
-        assignee: LanGroupDraftTask["assignee"],
+        assignee: LanGroupAssignee,
         fields: Partial<Extract<LanGroupBoardCommand, { type: "job.delegate" }>> = {},
       ) =>
         board
@@ -2120,83 +2132,6 @@ it.layer(layer)("LanGroupBoard", (it) => {
       yield* board.applyProgress(groupId, root.id, progress(0, "awaiting-review"));
       const finished = yield* Effect.flip(delegate(root, "late", { type: "group-ai" }));
       assert.strictEqual(finished.code, "conflict");
-    }),
-  );
-
-  it.effect("puts a work plan on the board in one go, in order or at once", () =>
-    Effect.gen(function* () {
-      const board = yield* LanGroupBoard;
-      const groupId = LanGroupId.make("group-plan");
-      const steps = [
-        { assignee: { type: "group-ai" as const }, title: "Change the export", details: "" },
-        {
-          assignee: { type: "member-ai" as const, memberId: LISI },
-          title: "Add the tests",
-          details: "Empty data too.",
-        },
-        { assignee: { type: "member" as const, memberId: XIAOWANG }, title: "Try it", details: "" },
-      ];
-      const sourceMessageId = "msg-plan" as LanGroupMessageId;
-      const ordered = yield* board.createWorkPlan(groupId, {
-        plan: { mode: "sequential", steps },
-        requestedBy: OWNER,
-        sourceMessageId,
-        attachments: [SHEET],
-      });
-      assert.deepStrictEqual(
-        ordered.map((task) => task.title),
-        ["Change the export", "Add the tests", "Try it"],
-      );
-      assert.deepStrictEqual(
-        ordered.map((task) => task.waitsOn),
-        [[], [ordered[0]!.id], [ordered[1]!.id]],
-      );
-      assert.isTrue(ordered.every((task) => task.sourceMessageId === sourceMessageId));
-      assert.isTrue(ordered.every((task) => task.attachments?.[0]?.id === SHEET.id));
-      assert.deepStrictEqual(readyTitles(yield* board.readyAiTasks(groupId)), [
-        "Change the export",
-      ]);
-
-      const together = yield* board.createWorkPlan(groupId, {
-        plan: { mode: "parallel", steps: steps.slice(0, 2) },
-        requestedBy: OWNER,
-        sourceMessageId,
-        attachments: [],
-      });
-      assert.isTrue(together.every((task) => task.waitsOn.length === 0));
-
-      const before = (yield* board.snapshot(groupId)).tasks.length;
-      // Only files its sender sent with that very message go with it.
-      for (const source of [
-        { requestedBy: XIAOWANG, sourceMessageId },
-        { requestedBy: OWNER, sourceMessageId: "msg-other" as LanGroupMessageId },
-      ]) {
-        const notTheirs = yield* Effect.flip(
-          board.createWorkPlan(groupId, {
-            plan: { mode: "parallel", steps: steps.slice(0, 1) },
-            ...source,
-            attachments: [SHEET],
-          }),
-        );
-        assert.strictEqual(notTheirs.code, "invalid");
-        assert.include(notTheirs.message, "files its sender sent with the message");
-      }
-      const refused = yield* Effect.flip(
-        board.createWorkPlan(groupId, {
-          plan: {
-            mode: "sequential",
-            steps: [
-              ...steps,
-              { assignee: { type: "member-ai", memberId: ZHAO }, title: "Last", details: "" },
-            ],
-          },
-          requestedBy: OWNER,
-          sourceMessageId,
-          attachments: [],
-        }),
-      );
-      assert.strictEqual(refused.code, "invalid");
-      assert.strictEqual((yield* board.snapshot(groupId)).tasks.length, before);
     }),
   );
 });

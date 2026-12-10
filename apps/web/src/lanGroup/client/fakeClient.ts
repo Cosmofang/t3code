@@ -302,13 +302,19 @@ const tasks: LanGroupTask[] = [
   }),
 ];
 
+const NO_SOURCE = { discussion: null, docs: [] };
+
 const drafts: LanGroupDraft[] = [
   {
     id: "draft-excel" as LanGroupDraftId,
     title: "订单支持 Excel 导出",
     requestedBy: ZHANGSAN,
     sourceMessageId: "msg-3" as LanGroupMessageId,
+    source: NO_SOURCE,
+    subRequirements: [],
     status: "confirmed",
+    confirmedBy: ZHANGSAN,
+    confirmedAt: at(11),
     createdAt: at(10),
     tasks: [],
   },
@@ -317,7 +323,21 @@ const drafts: LanGroupDraft[] = [
     title: "整理财务部历史 CSV 样本",
     requestedBy: LISI,
     sourceMessageId: "msg-7" as LanGroupMessageId,
+    source: {
+      discussion: { fromSeq: 4, toSeq: 6, from: at(40), to: at(43) },
+      docs: [{ title: "财务导出规范", url: "https://example.feishu.cn/docx/finance-export" }],
+    },
+    subRequirements: [
+      {
+        ref: "samples",
+        title: "样本整理",
+        reviewer: { type: "member", memberId: LISI },
+        waitsOn: [],
+      },
+    ],
     status: "pending",
+    confirmedBy: null,
+    confirmedAt: null,
     createdAt: at(44),
     tasks: [
       {
@@ -325,20 +345,30 @@ const drafts: LanGroupDraft[] = [
         title: "收集近三个月的导出样本",
         details: "",
         acceptanceCriteria: [],
-        kind: "work",
         assignee: { type: "member", memberId: XIAOWANG },
+        review: { mode: "with-parent" },
+        subRequirement: "samples",
         waitsOn: [],
-        reviews: [],
       },
       {
         ref: "compare",
         title: "对比新旧格式差异",
         details: "",
         acceptanceCriteria: ["列出所有不一致的字段"],
-        kind: "work",
         assignee: { type: "group-ai" },
+        review: { mode: "with-parent" },
+        subRequirement: "samples",
         waitsOn: ["collect"],
-        reviews: [],
+      },
+      {
+        ref: "notes",
+        title: "写一份差异说明",
+        details: "",
+        acceptanceCriteria: [],
+        assignee: null,
+        review: { mode: "reviewer", reviewer: { type: "member", memberId: LISI } },
+        subRequirement: null,
+        waitsOn: ["compare"],
       },
     ],
   },
@@ -707,24 +737,6 @@ export function createFakeLanGroupClient(
           updatedAt: now(),
         };
         emit({ type: "message.upserted", message: next });
-        if (command.workPlan !== undefined) {
-          const taskIds: Array<LanGroupTaskId> = [];
-          for (const step of command.workPlan.steps) {
-            const previous = taskIds.at(-1);
-            taskIds.push(
-              addTask({
-                ...step,
-                waitsOn:
-                  command.workPlan.mode === "sequential" && previous !== undefined
-                    ? [previous]
-                    : [],
-                sourceMessageId: next.id,
-                attachments,
-              }),
-            );
-          }
-          return { messageId: next.id, taskIds };
-        }
         if (command.mentions.some((m) => m.type === "group-ai")) {
           setTimeout(() => {
             emit({
@@ -747,17 +759,28 @@ export function createFakeLanGroupClient(
         emit({ type: "read.updated", readSeq: command.seq });
         emit({ type: "reads.updated", reads: [{ memberId: me, readSeq: command.seq }] });
         return {};
+      case "draft.update": {
+        const draft = state.drafts.find((d) => d.id === command.draftId);
+        if (draft === undefined || draft.status !== "pending") return {};
+        const { type: _type, draftId: _draftId, ...content } = command;
+        emit({ type: "draft.upserted", draft: { ...draft, ...content } });
+        return {};
+      }
       case "draft.confirm":
       case "draft.discard": {
         const draft = state.drafts.find((d) => d.id === command.draftId);
-        if (draft === undefined) return {};
+        if (draft === undefined || draft.status !== "pending") return {};
         emit({
           type: "draft.upserted",
-          draft: { ...draft, status: command.type === "draft.confirm" ? "confirmed" : "discarded" },
+          draft:
+            command.type === "draft.confirm"
+              ? { ...draft, status: "confirmed", confirmedBy: me, confirmedAt: now() }
+              : { ...draft, status: "discarded" },
         });
         if (command.type === "draft.confirm") {
-          // As the host does it: one requirement; a review in the draft reviews the work it names.
+          // As the host does it: one requirement, its sub-requirements, then the tasks.
           const requirementId = `req-${draft.id}` as LanGroupRequirementId;
+          const subId = (ref: string) => `req-${draft.id}-${ref}` as LanGroupRequirementId;
           emit({
             type: "requirement.upserted",
             requirement: requirement({
@@ -769,16 +792,25 @@ export function createFakeLanGroupClient(
               order: state.requirements.filter((r) => r.parentId === null).length,
             }),
           });
-          const work = draft.tasks.filter((t) => t.kind === "work");
-          const reviews = draft.tasks.filter((t) => t.kind === "review");
+          for (const [order, sub] of draft.subRequirements.entries()) {
+            emit({
+              type: "requirement.upserted",
+              requirement: requirement({
+                id: subId(sub.ref),
+                parentId: requirementId,
+                title: sub.title,
+                requestedBy: draft.requestedBy,
+                reviewer: sub.reviewer ?? { type: "member", memberId: draft.requestedBy },
+                waitsOn: sub.waitsOn.map(subId),
+                draftId: draft.id,
+                order,
+              }),
+            });
+          }
           const ids = new Map(
-            work.map((t) => [t.ref, `task-${draft.id}-${t.ref}` as LanGroupTaskId]),
+            draft.tasks.map((t) => [t.ref, `task-${draft.id}-${t.ref}` as LanGroupTaskId]),
           );
-          for (const [order, t] of work.entries()) {
-            const reviewer = reviews.find((r) => r.reviews.includes(t.ref))?.assignee ?? {
-              type: "member" as const,
-              memberId: draft.requestedBy,
-            };
+          for (const [order, t] of draft.tasks.entries()) {
             emit({
               type: "task.upserted",
               task: task({
@@ -786,15 +818,21 @@ export function createFakeLanGroupClient(
                 title: t.title,
                 details: t.details,
                 acceptanceCriteria: t.acceptanceCriteria,
-                assignee: t.assignee,
-                review: { mode: "reviewer", reviewer },
+                assignee: t.assignee ?? { type: "member", memberId: draft.requestedBy },
+                review:
+                  t.review.mode === "with-parent"
+                    ? { mode: "with-parent" }
+                    : {
+                        mode: "reviewer",
+                        reviewer: t.review.reviewer ?? {
+                          type: "member",
+                          memberId: draft.requestedBy,
+                        },
+                      },
                 column: "todo",
-                requirementId,
+                requirementId: t.subRequirement === null ? requirementId : subId(t.subRequirement),
                 order,
-                waitsOn: t.waitsOn.flatMap((ref) => {
-                  const review = reviews.find((r) => r.ref === ref);
-                  return (review?.reviews ?? [ref]).flatMap((id) => ids.get(id) ?? []);
-                }),
+                waitsOn: t.waitsOn.flatMap((ref) => ids.get(ref) ?? []),
                 requestedBy: draft.requestedBy,
               }),
             });

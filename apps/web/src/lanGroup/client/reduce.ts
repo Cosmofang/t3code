@@ -106,6 +106,11 @@ export function applyLanGroupStreamItem(
         ...state,
         snapshot: { ...next, taskChanges: upsertBy(next.taskChanges ?? [], event.proposal) },
       };
+    case "ai-action.upserted":
+      return {
+        ...state,
+        snapshot: { ...next, aiActions: upsertBy(next.aiActions ?? [], event.action) },
+      };
     case "job.offered":
     case "job.withdrawn":
     case "job.answered":

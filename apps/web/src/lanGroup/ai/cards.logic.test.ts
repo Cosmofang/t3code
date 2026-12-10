@@ -1,4 +1,5 @@
 import type {
+  LanGroupAiAction,
   LanGroupId,
   LanGroupMemberId,
   LanGroupSnapshot,
@@ -8,7 +9,15 @@ import type {
 import { describe, expect, it } from "vite-plus/test";
 
 import { createFakeLanGroupClient } from "../client/fakeClient";
-import { canDecideDraft, draftRows, memberEventLine, progressCardView } from "./cards.logic";
+import {
+  actionLines,
+  canDecideDraft,
+  draftCardRows,
+  draftUnpicked,
+  memberEventLine,
+  progressCardView,
+  withDraftTask,
+} from "./cards.logic";
 
 /** The prototype group, as the fake client serves it to 张三, its owner. */
 function fakeSnapshot(): LanGroupSnapshot {
@@ -88,25 +97,88 @@ describe("progressCardView", () => {
 });
 
 describe("draft cards", () => {
-  it("numbers the tasks and names what each waits for", () => {
+  it("groups tasks under their sub-requirement, numbered as the draft counts them", () => {
     const snapshot = fakeSnapshot();
     const draft = snapshot.drafts.find((entry) => entry.id === "draft-csv-samples")!;
-    expect(draftRows(draft).map((row) => [row.number, row.task.title, row.after])).toEqual([
-      [1, "收集近三个月的导出样本", []],
-      [2, "对比新旧格式差异", [1]],
+    expect(
+      draftCardRows(draft).map((row) =>
+        row.kind === "sub"
+          ? ["sub", row.sub.title, row.count]
+          : ["task", row.number, row.task.title, row.after],
+      ),
+    ).toEqual([
+      ["sub", "样本整理", 2],
+      ["task", 1, "收集近三个月的导出样本", []],
+      ["task", 2, "对比新旧格式差异", [1]],
+      ["task", 3, "写一份差异说明", [2]],
     ]);
+    // Who does the last task was not said: it must be picked before confirming.
+    expect(draftUnpicked(draft)).toBe(1);
+    const picked = withDraftTask(draft, "notes", {
+      assignee: { type: "member", memberId: "member-lisi" as LanGroupMemberId },
+    });
+    expect(draftUnpicked({ ...draft, ...picked })).toBe(0);
   });
 
-  it("lets only the owner decide, and only while the draft is pending", () => {
+  it("lets its requester and the owner decide, and only while it is pending", () => {
     const snapshot = fakeSnapshot();
     const pending = snapshot.drafts.find((entry) => entry.status === "pending")!;
     const confirmed = snapshot.drafts.find((entry) => entry.status === "confirmed")!;
     expect(canDecideDraft(snapshot, pending)).toBe(true);
     expect(canDecideDraft(snapshot, confirmed)).toBe(false);
+    // 李四 asked for it; 小王 did not.
     expect(canDecideDraft({ ...snapshot, me: "member-lisi" as LanGroupMemberId }, pending)).toBe(
-      false,
+      true,
     );
+    expect(
+      canDecideDraft({ ...snapshot, me: "member-xiaowang" as LanGroupMemberId }, pending),
+    ).toBe(false);
   });
+});
+
+it("says what each operation of a group AI card changes, by the names the card saw", () => {
+  const snapshot = fakeSnapshot();
+  const tests = taskOf(snapshot, "task-tests");
+  const action = {
+    id: "ai-action:m1",
+    kind: "applied",
+    requestedBy: snapshot.me,
+    sourceMessageId: "m1",
+    options: [
+      {
+        choice: "do",
+        operations: [
+          {
+            type: "task.update",
+            taskId: tests.id,
+            title: "补导出测试和导入测试",
+            assignee: { type: "group-ai" },
+          },
+          { type: "task.setWaitsOn", taskId: tests.id, waitsOn: ["task-export"] },
+          { type: "task.delete", taskId: tests.id },
+        ],
+      },
+    ],
+    items: [
+      {
+        target: { type: "task", taskId: tests.id },
+        title: "补导出测试",
+        updatedAt: tests.updatedAt,
+      },
+    ],
+    deciders: [],
+    status: "applied",
+    applied: null,
+    problem: null,
+    createdAt: tests.updatedAt,
+    updatedAt: tests.updatedAt,
+  } as unknown as LanGroupAiAction;
+  expect(actionLines(action, 0, snapshot)).toEqual([
+    { kind: "rename", title: "补导出测试", to: "补导出测试和导入测试" },
+    { kind: "assignee", title: "补导出测试", who: { type: "group-ai" } },
+    { kind: "waits", title: "补导出测试", on: [taskOf(snapshot, "task-export").title] },
+    { kind: "archive", title: "补导出测试" },
+  ]);
 });
 
 it("names who joined or left, from the host's line once they are gone", () => {

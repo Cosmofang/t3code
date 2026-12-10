@@ -36,19 +36,16 @@ import { errorText } from "./feedback";
 import { type ComposerFile, LanGroupComposerFiles } from "./LanGroupComposerFiles";
 import { inertRanges } from "./LanGroupMarkdown";
 import { isUnreachableError, LanGroupUnreachableHelp } from "./LanGroupUnreachableHelp";
-import { LanGroupWorkPlanPreview, type WorkPlanPreview } from "./LanGroupWorkPlanPreview";
 import {
   activeMentionQuery,
   carryPickedMentions,
   filterMentionCandidates,
   insertMention,
-  livePickedMentions,
   mentionSpansToSend,
   mentionsToSend,
   type MentionCandidate,
   type PickedMention,
 } from "./mentions";
-import { proposeWorkPlan, workPlanSteps } from "./workPlan";
 
 interface Draft {
   readonly text: string;
@@ -114,7 +111,6 @@ export function LanGroupComposer({
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<{ readonly text: string; readonly unreachable: boolean }>();
-  const [plan, setPlan] = useState<WorkPlanPreview | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const text = draft.text;
@@ -259,19 +255,10 @@ export function LanGroupComposer({
     setFiles((current) => current.filter((candidate) => candidate.key !== key));
   };
 
-  const send = async (how: "ask" | "plain" | "plan") => {
-    if (!canSend || (how === "ask" && plan !== null)) return;
+  const send = async () => {
+    if (!canSend) return;
     const trimmed = text.trim();
     const inert = inertRanges(text);
-    const live = livePickedMentions(draft.picked, text, inert);
-    if (how === "ask") {
-      const steps = proposeWorkPlan(text, live);
-      if (steps !== null) {
-        setPlan({ mode: "sequential", steps });
-        return;
-      }
-    }
-    const steps = how === "plan" && plan !== null ? workPlanSteps(plan.steps) : null;
     const spans = mentionSpansToSend(
       draft.picked,
       text,
@@ -285,7 +272,6 @@ export function LanGroupComposer({
       replyTo: replyId,
       ...(uploaded.length === 0 ? {} : { attachmentIds: uploaded.map((file) => file.id) }),
       ...(spans.length === 0 ? {} : { mentionSpans: spans }),
-      ...(steps === null || plan === null ? {} : { workPlan: { mode: plan.mode, steps } }),
     };
     const repliedTo = replyId;
     const sentFiles = files;
@@ -300,7 +286,6 @@ export function LanGroupComposer({
       setError(failure);
       return;
     }
-    setPlan(null);
     // Keep anything typed or attached while the message was on its way.
     setDraft((current) => (current.text.trim() === trimmed ? { text: "", picked: [] } : current));
     setFiles((current) => current.filter((entry) => !sentFiles.includes(entry)));
@@ -332,7 +317,7 @@ export function LanGroupComposer({
     }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      void send("ask");
+      void send();
     }
   };
 
@@ -360,7 +345,7 @@ export function LanGroupComposer({
       )}
       onSubmit={(event) => {
         event.preventDefault();
-        void send("ask");
+        void send();
       }}
       onDragOver={(event) => {
         if (!hasFiles([...event.dataTransfer.types])) return;
@@ -416,16 +401,6 @@ export function LanGroupComposer({
           </Button>
         </div>
       ) : null}
-      {plan !== null ? (
-        <LanGroupWorkPlanPreview
-          preview={plan}
-          sending={sending}
-          onChange={setPlan}
-          onConfirm={() => void send("plan")}
-          onSendPlain={() => void send("plain")}
-          onCancel={() => setPlan(null)}
-        />
-      ) : null}
       {files.length > 0 ? (
         <LanGroupComposerFiles
           groupId={groupId}
@@ -444,7 +419,6 @@ export function LanGroupComposer({
         rows={2}
         maxLength={LAN_GROUP_MESSAGE_MAX_LENGTH}
         value={text}
-        readOnly={plan !== null}
         aria-autocomplete="list"
         aria-controls={picking ? listId : undefined}
         aria-activedescendant={picking ? `${listId}-${activeIndex}` : undefined}
@@ -502,7 +476,7 @@ export function LanGroupComposer({
         <button
           type="submit"
           aria-label={gt("Send", { $context: "verb, sends the message" })}
-          disabled={!canSend || plan !== null}
+          disabled={!canSend}
           className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-message-action text-message-action-foreground shadow-xs hover:bg-message-action-hover focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-64"
         >
           <ArrowUpIcon aria-hidden className="size-4" />

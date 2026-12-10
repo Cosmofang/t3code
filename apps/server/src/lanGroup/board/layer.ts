@@ -42,7 +42,6 @@ import {
   LanGroupTaskProgress,
   LanGroupTaskReview,
   lanGroupTaskWaits,
-  type LanGroupWorkStep,
   ModelSelection,
   parseLanGroupJobId,
 } from "@t3tools/contracts";
@@ -157,8 +156,12 @@ const DraftRow = Schema.Struct({
   title: LanGroupDraft.fields.title,
   requested_by: LanGroupDraft.fields.requestedBy,
   source_message_id: LanGroupDraft.fields.sourceMessageId,
+  source: Schema.fromJsonString(LanGroupDraft.fields.source),
+  sub_requirements: Schema.fromJsonString(LanGroupDraft.fields.subRequirements),
   tasks: Schema.fromJsonString(LanGroupDraft.fields.tasks),
   status: LanGroupDraft.fields.status,
+  confirmed_by: LanGroupDraft.fields.confirmedBy,
+  confirmed_at: LanGroupDraft.fields.confirmedAt,
   created_at: LanGroupDraft.fields.createdAt,
 });
 
@@ -316,9 +319,28 @@ const toDraft = (row: typeof DraftRow.Type): LanGroupDraft => ({
   title: row.title,
   requestedBy: row.requested_by,
   sourceMessageId: row.source_message_id,
+  source: row.source,
+  subRequirements: row.sub_requirements,
   tasks: row.tasks,
   status: row.status,
+  confirmedBy: row.confirmed_by,
+  confirmedAt: row.confirmed_at,
   createdAt: row.created_at,
+});
+
+const toDraftRow = (draft: LanGroupDraft, groupId: LanGroupId): typeof DraftRow.Type => ({
+  draft_id: draft.id,
+  group_id: groupId,
+  title: draft.title,
+  requested_by: draft.requestedBy,
+  source_message_id: draft.sourceMessageId,
+  source: draft.source,
+  sub_requirements: draft.subRequirements,
+  tasks: draft.tasks,
+  status: draft.status,
+  confirmed_by: draft.confirmedBy,
+  confirmed_at: draft.confirmedAt,
+  created_at: draft.createdAt,
 });
 
 type BoardFailure = LanGroupError | SqlError.SqlError | Schema.SchemaError;
@@ -643,9 +665,13 @@ const make = Effect.gen(function* () {
                 else yield* insertTask(task);
               }
               if (decision.draft !== undefined) {
+                const row = yield* encodeDraftRow(toDraftRow(decision.draft, groupId));
                 yield* sql`
-                  UPDATE lan_group_drafts SET status = ${decision.draft.status}
-                  WHERE draft_id = ${decision.draft.id}
+                  UPDATE lan_group_drafts
+                  SET title = ${row.title}, sub_requirements = ${row.sub_requirements},
+                    tasks = ${row.tasks}, status = ${row.status},
+                    confirmed_by = ${row.confirmed_by}, confirmed_at = ${row.confirmed_at}
+                  WHERE draft_id = ${row.draft_id}
                 `;
               }
               const after = withChanges(board, changed.tasks, changed.requirements);
@@ -742,20 +768,30 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const requireDraftDecider = (draft: LanGroupDraft, caller: LanGroupBoardCaller) =>
+    caller.isOwner || draft.requestedBy === caller.memberId
+      ? Effect.void
+      : Effect.fail(
+          boardError(
+            "forbidden",
+            "Only the person who asked for the draft or the group owner can do that.",
+          ),
+        );
+
   /**
-   * A confirmed draft becomes one requirement with its work tasks. A review in the draft becomes
-   * the reviewer of the work it checks, and waiting on a review means waiting on that work.
+   * A confirmed draft becomes one requirement with its sub-requirements and tasks, in one change.
+   * Confirming again puts nothing new up: it sends out what the first confirmation made.
    */
   const confirmDraft = Effect.fn("LanGroupBoard.confirmDraft")(function* (
-    groupId: LanGroupId,
+    caller: LanGroupBoardCaller,
     draftId: LanGroupDraftId,
   ) {
+    const { groupId } = caller;
     const members = yield* bus.listMembers(groupId);
-    const groupOwner = yield* bus.ownerMemberId(groupId);
-    const requirementId = LanGroupRequirementId.make(yield* newId("req"));
     yield* commit(groupId, (board, now) =>
       Effect.gen(function* () {
         const draft = yield* readDraft(groupId, draftId);
+        yield* requireDraftDecider(draft, caller);
         // Confirming again sends out what the first confirmation put on the board, in case
         // delivering it failed.
         if (draft.status === "confirmed") {
@@ -772,7 +808,7 @@ const make = Effect.gen(function* () {
         if (draft.status === "discarded") {
           return yield* boardError("conflict", "The task draft was discarded.");
         }
-        const problem = draftProblem(draft.tasks, members);
+        const problem = draftProblem(draft, members, { resolved: true });
         if (problem !== null) return yield* boardError("invalid", problem);
         // The work goes with the files its asker sent with the message the draft came from.
         const source =
@@ -783,18 +819,20 @@ const make = Effect.gen(function* () {
           source?.author.type === "member" && source.author.memberId === draft.requestedBy
             ? (source.attachments ?? [])
             : [];
-        const requirement: LanGroupRequirement = {
-          id: requirementId,
+        const requirementOf = (
+          id: LanGroupRequirementId,
+          fields: Pick<
+            LanGroupRequirement,
+            "parentId" | "title" | "reviewer" | "waitsOn" | "order"
+          >,
+        ): LanGroupRequirement => ({
+          ...fields,
+          id,
           groupId,
-          parentId: null,
-          title: draft.title,
           details: "",
           requestedBy: draft.requestedBy,
           ownerId: draft.requestedBy,
           defaultAssignee: null,
-          reviewer: { type: "member", memberId: draft.requestedBy },
-          waitsOn: [],
-          order: nextOrder(board.requirements.filter((entry) => entry.parentId === null)),
           docLinks: [],
           reviewRound: 0,
           reviewProgress: null,
@@ -803,77 +841,112 @@ const make = Effect.gen(function* () {
           archivedAt: null,
           createdAt: now,
           updatedAt: now,
-        };
-        const work = draft.tasks.filter((entry) => entry.kind === "work");
-        const reviewOf = new Map<string, LanGroupAssignee>();
-        const reviewed = new Map<string, ReadonlyArray<string>>();
-        // What a review also waits on, the work it checks waits on: the review opens only then.
-        const reviewWaits = new Map<string, ReadonlyArray<string>>();
-        for (const entry of draft.tasks) {
-          if (entry.kind !== "review") continue;
-          reviewed.set(entry.ref, entry.reviews);
-          for (const ref of entry.reviews) {
-            reviewOf.set(ref, entry.assignee);
-            reviewWaits.set(
-              ref,
-              entry.waitsOn.filter((waited) => !entry.reviews.includes(waited)),
-            );
-          }
+        });
+        const requirementId = LanGroupRequirementId.make(yield* newId("req"));
+        const subIds = new Map<string, LanGroupRequirementId>();
+        for (const sub of draft.subRequirements) {
+          subIds.set(sub.ref, LanGroupRequirementId.make(yield* newId("req")));
         }
+        const requirements = [
+          requirementOf(requirementId, {
+            parentId: null,
+            title: draft.title,
+            reviewer: { type: "member", memberId: draft.requestedBy },
+            waitsOn: [],
+            order: nextOrder(board.requirements.filter((entry) => entry.parentId === null)),
+          }),
+          ...draft.subRequirements.map((sub, order) =>
+            requirementOf(subIds.get(sub.ref) as LanGroupRequirementId, {
+              parentId: requirementId,
+              title: sub.title,
+              reviewer: sub.reviewer as LanGroupAssignee,
+              waitsOn: sub.waitsOn.flatMap((ref) => subIds.get(ref) ?? []),
+              order,
+            }),
+          ),
+        ];
         const ids = new Map<string, LanGroupTaskId>();
-        for (const entry of work) ids.set(entry.ref, LanGroupTaskId.make(yield* newId("task")));
-        const withRequirement = withChanges(board, [], [requirement]);
-        const tasks = work.map((entry, order): LanGroupTask => {
-          const fields = {
-            assignee: entry.assignee,
-            requestedBy: draft.requestedBy,
-            origin: null,
-            requirementId,
-          };
-          const reviewer = reviewOf.get(entry.ref);
+        for (const entry of draft.tasks) {
+          ids.set(entry.ref, LanGroupTaskId.make(yield* newId("task")));
+        }
+        const placed = new Map<string, number>();
+        const tasks = draft.tasks.map((entry): LanGroupTask => {
+          const parent =
+            entry.subRequirement === null
+              ? requirementId
+              : (subIds.get(entry.subRequirement) as LanGroupRequirementId);
+          const order = placed.get(parent) ?? 0;
+          placed.set(parent, order + 1);
           return newTask(
             {
-              ...fields,
               id: ids.get(entry.ref) as LanGroupTaskId,
               groupId,
+              requirementId: parent,
               title: entry.title,
               details: entry.details,
               acceptanceCriteria: entry.acceptanceCriteria,
+              assignee: entry.assignee as LanGroupAssignee,
               review:
-                reviewer === undefined || aiKey(reviewer) === aiKey(entry.assignee)
-                  ? defaultReview(fields, withRequirement.index, groupOwner)
-                  : { mode: "reviewer", reviewer },
-              waitsOn: [
-                ...new Set(
-                  [...entry.waitsOn, ...(reviewWaits.get(entry.ref) ?? [])].flatMap((ref) =>
-                    (reviewed.get(ref) ?? [ref]).flatMap((id) => ids.get(id) ?? []),
-                  ),
-                ),
-              ],
+                entry.review.mode === "with-parent"
+                  ? { mode: "with-parent" }
+                  : { mode: "reviewer", reviewer: entry.review.reviewer as LanGroupAssignee },
+              waitsOn: entry.waitsOn.flatMap((ref) => ids.get(ref) ?? []),
               order,
+              requestedBy: draft.requestedBy,
               sourceMessageId: draft.sourceMessageId,
               attachments: files,
+              origin: null,
             },
             now,
           );
         });
-        yield* requireSound(withChanges(withRequirement, tasks), { waits: true });
+        yield* requireSound(withChanges(board, tasks, requirements), {
+          reviewers: tasks,
+          waits: true,
+        });
         return {
-          requirements: [requirement],
+          requirements,
           tasks,
-          draft: { ...draft, status: "confirmed" as const },
+          draft: {
+            ...draft,
+            status: "confirmed" as const,
+            confirmedBy: caller.memberId,
+            confirmedAt: now,
+          },
         };
       }),
     );
   });
 
+  /** Whoever may confirm a pending draft rewrites it, e.g. picks who does or reviews a task. */
+  const updateDraft = Effect.fn("LanGroupBoard.updateDraft")(function* (
+    caller: LanGroupBoardCaller,
+    command: Extract<LanGroupCommand, { readonly type: "draft.update" }>,
+  ) {
+    const { type: _type, draftId, ...content } = command;
+    const members = yield* bus.listMembers(caller.groupId);
+    yield* commit(caller.groupId, () =>
+      Effect.gen(function* () {
+        const draft = yield* readDraft(caller.groupId, draftId);
+        yield* requireDraftDecider(draft, caller);
+        if (draft.status !== "pending") {
+          return yield* boardError("conflict", "The task draft was already settled.");
+        }
+        const problem = draftProblem(content, members, { resolved: false });
+        if (problem !== null) return yield* boardError("invalid", problem);
+        return { draft: { ...draft, ...content } };
+      }),
+    );
+  });
+
   const discardDraft = Effect.fn("LanGroupBoard.discardDraft")(function* (
-    groupId: LanGroupId,
+    caller: LanGroupBoardCaller,
     draftId: LanGroupDraftId,
   ) {
-    yield* commit(groupId, () =>
+    yield* commit(caller.groupId, () =>
       Effect.gen(function* () {
-        const draft = yield* readDraft(groupId, draftId);
+        const draft = yield* readDraft(caller.groupId, draftId);
+        yield* requireDraftDecider(draft, caller);
         if (draft.status === "discarded") return { draft };
         if (draft.status === "confirmed") {
           return yield* boardError("conflict", "The task draft is already on the board.");
@@ -2123,16 +2196,16 @@ const make = Effect.gen(function* () {
     }),
 
     handleCommand: Effect.fn("LanGroupBoard.handleCommand")(function* (caller, command) {
-      if (command.type === "draft.confirm" || command.type === "draft.discard") {
-        if (!caller.isOwner) {
-          return yield* boardError("forbidden", "Only the group owner can settle a task draft.");
-        }
-        yield* command.type === "draft.confirm"
-          ? confirmDraft(caller.groupId, command.draftId)
-          : discardDraft(caller.groupId, command.draftId);
-        return {};
-      }
       switch (command.type) {
+        case "draft.confirm":
+          yield* confirmDraft(caller, command.draftId);
+          break;
+        case "draft.discard":
+          yield* discardDraft(caller, command.draftId);
+          break;
+        case "draft.update":
+          yield* updateDraft(caller, command);
+          break;
         case "task.complete":
           yield* completeTask(caller, command.taskId);
           break;
@@ -2222,63 +2295,6 @@ const make = Effect.gen(function* () {
 
     changeTask,
 
-    createWorkPlan: Effect.fn("LanGroupBoard.createWorkPlan")(function* (groupId, input) {
-      if (input.attachments.length > 0) {
-        // Only what its sender sent with the message the plan came with.
-        const message = yield* bus.getMessage(groupId, input.sourceMessageId);
-        const sent =
-          message?.author.type === "member" && message.author.memberId === input.requestedBy
-            ? (message.attachments ?? [])
-            : [];
-        if (input.attachments.some((file) => !sent.some((entry) => entry.id === file.id))) {
-          return yield* boardError(
-            "invalid",
-            "A work plan only takes the files its sender sent with the message it came with.",
-          );
-        }
-      }
-      const members = yield* bus.listMembers(groupId);
-      const steps: Array<LanGroupWorkStep & { readonly id: LanGroupTaskId }> = [];
-      for (const step of input.plan.steps) {
-        const problem = assigneeProblem(step.assignee, members);
-        if (problem !== null) return yield* boardError("invalid", problem);
-        steps.push({
-          ...step,
-          title: yield* requireTitle(step.title),
-          id: LanGroupTaskId.make(yield* newId("task")),
-        });
-      }
-      const after = yield* commit(groupId, (board, now) => {
-        const first = nextOrder(board.tasks.filter((task) => task.requirementId === null));
-        return Effect.succeed({
-          // Standalone; in order, each step waits on the one before.
-          tasks: steps.map((step, index) =>
-            newTask(
-              {
-                id: step.id,
-                groupId,
-                requirementId: null,
-                title: step.title,
-                details: step.details,
-                acceptanceCriteria: [],
-                assignee: step.assignee,
-                review: { mode: "none" },
-                waitsOn:
-                  input.plan.mode === "sequential" && index > 0 ? [steps[index - 1]!.id] : [],
-                order: first + index,
-                requestedBy: input.requestedBy,
-                sourceMessageId: input.sourceMessageId,
-                attachments: input.attachments,
-                origin: null,
-              },
-              now,
-            ),
-          ),
-        });
-      });
-      return steps.map((step) => after.index.tasks.get(step.id) as LanGroupTask);
-    }),
-
     roundRequester: Effect.fn("LanGroupBoard.roundRequester")(function* (groupId, taskId) {
       const rows = yield* storage(
         sql<{ readonly round_requested_by: string | null }>`
@@ -2301,20 +2317,17 @@ const make = Effect.gen(function* () {
         title,
         requestedBy: input.requestedBy,
         sourceMessageId: input.sourceMessageId,
+        source: input.source,
+        subRequirements: input.subRequirements,
         tasks: input.tasks,
         status: "pending",
+        confirmedBy: null,
+        confirmedAt: null,
         createdAt: yield* nowIso,
       };
-      const insert = encodeDraftRow({
-        draft_id: draft.id,
-        group_id: groupId,
-        title: draft.title,
-        requested_by: draft.requestedBy,
-        source_message_id: draft.sourceMessageId,
-        tasks: draft.tasks,
-        status: draft.status,
-        created_at: draft.createdAt,
-      }).pipe(Effect.flatMap((row) => sql`INSERT INTO lan_group_drafts ${sql.insert(row)}`));
+      const insert = encodeDraftRow(toDraftRow(draft, groupId)).pipe(
+        Effect.flatMap((row) => sql`INSERT INTO lan_group_drafts ${sql.insert(row)}`),
+      );
       yield* writes.withPermit(
         storage(insert).pipe(Effect.andThen(publish(groupId, { type: "draft.upserted", draft }))),
       );

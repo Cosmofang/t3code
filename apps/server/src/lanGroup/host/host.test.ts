@@ -54,6 +54,7 @@ import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import { LanGroupBoard } from "../ports/LanGroupBoard.ts";
 import {
+  LanGroupAiActions,
   LanGroupAiChat,
   type LanGroupJobEvent,
   LanGroupJobRequests,
@@ -84,6 +85,7 @@ import {
 } from "./tls.ts";
 
 type AiPorts =
+  | LanGroupAiActions
   | LanGroupJobs
   | LanGroupAiChat
   | LanGroupPersonalAi
@@ -99,6 +101,14 @@ const layerJobRequests = Layer.succeed(
   }),
 );
 
+const layerAiActions = Layer.succeed(
+  LanGroupAiActions,
+  LanGroupAiActions.of({
+    handleCommand: () => Effect.succeed({}),
+    list: () => Effect.succeed([]),
+  }),
+);
+
 const layerTaskChanges = Layer.succeed(
   LanGroupTaskChanges,
   LanGroupTaskChanges.of({
@@ -111,6 +121,7 @@ const layerTaskChanges = Layer.succeed(
 const layerAi = Layer.mergeAll(
   layerJobRequests,
   layerTaskChanges,
+  layerAiActions,
   Layer.succeed(
     LanGroupJobs,
     LanGroupJobs.of({
@@ -299,6 +310,7 @@ const layerRecordingAi = (received: Queue.Queue<LanGroupJobEvent>) =>
   Layer.mergeAll(
     layerJobRequests,
     layerTaskChanges,
+    layerAiActions,
     Layer.succeed(
       LanGroupJobs,
       LanGroupJobs.of({
@@ -1356,6 +1368,33 @@ it.live(
             expect([download.status, download.headers["content-type"]]).toEqual([200, "image/png"]);
             expect(download.headers["x-content-type-options"]).toBe("nosniff");
             expect((yield* raw(attachmentUrl)).status).toBe(401);
+            // As one member: the group AI acting for whoever asked it, with their permissions.
+            const notOwner = yield* host.uplink
+              .sendAs(groupId, memberId, "as-member-1", { type: "group.update", name: "Renamed" })
+              .pipe(Effect.flip);
+            expect(notOwner.code).toBe("forbidden");
+            const asMember = yield* host.uplink.sendAs(groupId, memberId, "as-member-2", {
+              type: "message.send",
+              text: "sent as the member",
+              mentions: [],
+              replyTo: null,
+            });
+            const again = yield* host.uplink.sendAs(groupId, memberId, "as-member-2", {
+              type: "message.send",
+              text: "sent as the member",
+              mentions: [],
+              replyTo: null,
+            });
+            expect(again.messageId).toBe(asMember.messageId);
+            const fromMember = yield* waitFor(
+              memberItems,
+              "the message sent as the member",
+              messageWith("sent as the member"),
+            );
+            assert(
+              fromMember.type === "event" && fromMember.envelope.event.type === "message.upserted",
+            );
+            expect(fromMember.envelope.event.message.author).toEqual({ type: "member", memberId });
             // Local route: on the host it acts as the owner.
             const posted = yield* host.uplink.send(groupId, {
               type: "message.send",

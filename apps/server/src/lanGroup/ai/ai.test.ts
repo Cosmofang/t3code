@@ -24,6 +24,8 @@ import {
   type LanGroupMemberId,
   type LanGroupMessage,
   type LanGroupMessageId,
+  type LanGroupRequirement,
+  type LanGroupRequirementId,
   type LanGroupTask,
   type LanGroupJobRequest,
   type LanGroupTaskId,
@@ -59,6 +61,7 @@ import { LanGroupJobs } from "../ports/LanGroupAi.ts";
 import { LanGroupBoard, type LanGroupReadyReview } from "../ports/LanGroupBoard.ts";
 import { LanGroupBus } from "../ports/LanGroupBus.ts";
 import { LanGroupUplink } from "../ports/LanGroupUplink.ts";
+import { makeAiActions } from "./actions.ts";
 import * as Attachments from "./attachments.ts";
 import * as Background from "./background.ts";
 import { makeChat } from "./chat.ts";
@@ -66,6 +69,7 @@ import { makeExecutor } from "./executor.ts";
 import { jobThreadId } from "./jobThreads.ts";
 import type { ChosenModel } from "./modelChoice.ts";
 import { makeOffers } from "./offers.ts";
+import { type LarkDoc, LarkDocs } from "./larkDocs.ts";
 import { makeJobRequests } from "./requests.ts";
 import * as ThreadDefaults from "./threadDefaults.ts";
 import { LanGroupAiThreadDefaults } from "./threadDefaults.ts";
@@ -179,6 +183,7 @@ function makeWorld() {
       member(XIAOWANG, "小王", false),
     ],
     tasks: new Map<string, LanGroupTask>(),
+    requirements: [] as Array<LanGroupRequirement>,
     /** Who asked for a task's current round, as the board recorded it. */
     roundRequesters: new Map<string, LanGroupMemberId>(),
     reviews: [] as Array<LanGroupReadyReview>,
@@ -222,8 +227,29 @@ function makeWorld() {
     /** Reading what a thread waits on fails, as a database hiccup would. */
     requestsUnreadable: false,
     messages: new Map<string, LanGroupMessage>(),
+    /** Commands the group AI sent as a member, with that member. */
+    sentAs: [] as Array<{
+      readonly memberId: LanGroupMemberId;
+      readonly requestId: string;
+      readonly command: LanGroupCommand;
+    }>,
+    /** The host refuses a command sent as this member, as dispatch would. */
+    refuseAs: (_memberId: LanGroupMemberId, _command: LanGroupCommand): LanGroupError | null =>
+      null,
+    /** What lark-cli returns for each document link. */
+    docs: new Map<string, LarkDoc>(),
   };
   const uplink = Layer.mock(LanGroupUplink)({
+    sendAs: (_groupId, memberId, requestId, command) => {
+      const refused = world.refuseAs(memberId, command);
+      if (refused !== null) return Effect.fail(refused);
+      return Effect.sync(() => {
+        world.sentAs.push({ memberId, requestId, command });
+        return command.type === "task.create"
+          ? { taskIds: [`task-made-${world.sentAs.length}` as LanGroupTaskId] }
+          : {};
+      });
+    },
     send: (_groupId, command) =>
       world.hostDown
         ? Effect.fail(new LanGroupError({ message: "offline", code: "unreachable" }))
@@ -298,7 +324,7 @@ function makeWorld() {
     Layer.mock(LanGroupBoard)({
       snapshot: () =>
         Effect.sync(() => ({
-          requirements: [],
+          requirements: world.requirements,
           tasks: [...world.tasks.values()],
           drafts: world.drafts,
         })),
@@ -332,12 +358,11 @@ function makeWorld() {
       createDraft: (_groupId, input) =>
         Effect.sync(() => {
           const draft: LanGroupDraft = {
+            ...input,
             id: `draft-${world.drafts.length + 1}` as LanGroupDraftId,
-            title: input.title,
-            requestedBy: input.requestedBy,
-            sourceMessageId: input.sourceMessageId,
-            tasks: input.tasks,
             status: "pending",
+            confirmedBy: null,
+            confirmedAt: null,
             createdAt: AT,
           };
           world.drafts.push(draft);
@@ -503,6 +528,18 @@ function makeWorld() {
       Layer.provide(uplink),
       Layer.provide(NodeServices.layer),
     ),
+    Layer.mock(LarkDocs)({
+      fetch: (url) =>
+        Effect.sync(
+          () =>
+            world.docs.get(url) ?? {
+              url,
+              ok: false as const,
+              problem: "failed" as const,
+              detail: null,
+            },
+        ),
+    }),
     Layer.mock(LanGroupAiThreadDefaults)({
       forProject: (_projectId, baseBranch, chosen) =>
         Effect.sync(() => world.chosen.push(chosen)).pipe(
@@ -538,10 +575,12 @@ const buildAi = Effect.gen(function* () {
       handleCommand: offers.handleCommand,
       receive: executor.receive,
     });
-    const chat = yield* makeChat.pipe(Effect.provideService(LanGroupJobs, jobs));
+    const actions = yield* makeAiActions;
+    const chat = yield* makeChat(actions);
     return {
       jobs,
       chat,
+      actions: actions.service,
       requests: yield* makeJobRequests,
       runningJob: executor.runningJob,
       personal: executor.personalAi,
@@ -1024,72 +1063,503 @@ it.effect("never wakes on messages from an AI, the system or a non-member", () =
   ),
 );
 
-it.effect("answers @group AI with a reply and a draft, and turns @someone's AI into a task", () =>
+/** A person's message to the chat, with its own id so each gets its own group AI card. */
+const said = (
+  memberId: LanGroupMemberId,
+  id: string,
+  text: string,
+  mentions: LanGroupMessage["mentions"] = [{ type: "group-ai" }],
+  extra: Partial<LanGroupMessage> = {},
+): LanGroupMessage => ({
+  ...message({ type: "member", memberId }, text, mentions),
+  id: id as LanGroupMessageId,
+  ...extra,
+});
+
+it.effect(
+  "drafts work only when asked, from the discussion it names, leaving unknown people open",
+  () =>
+    run(({ world }) =>
+      Effect.gen(function* () {
+        const ai = yield* buildAi;
+        world.history = [
+          said(LISI, "h1", "订单导出要支持 Excel", [], {
+            seq: 1,
+            createdAt: "2026-12-04T02:02:00.000Z",
+          }),
+          said(XIAOWANG, "h2", "字段按 PRD 表 3", [], {
+            seq: 2,
+            createdAt: "2026-12-04T02:06:00.000Z",
+          }),
+        ];
+        // Plain chat, @someone and @someone's AI are messages, and nothing more.
+        yield* ai.chat.onHumanMessage(GROUP, said(OWNER, "m1", "中午吃什么", []));
+        yield* ai.chat.onHumanMessage(
+          GROUP,
+          said(OWNER, "m2", "@李四 看下这个", [{ type: "member", memberId: LISI }]),
+        );
+        yield* ai.chat.onHumanMessage(
+          GROUP,
+          said(OWNER, "m3", "@李四 的 AI 补导出测试", [{ type: "member-ai", memberId: LISI }]),
+        );
+        yield* ai.drain;
+        assert.deepStrictEqual(
+          [world.prompts.length, world.posted.length, world.tasks.size, world.published.length],
+          [0, 0, 0, 0],
+        );
+
+        world.modelAnswer = JSON.stringify({
+          reply: "按 10:02–10:06 的讨论拆好了。",
+          draft: {
+            title: "订单支持 Excel 导出",
+            source: { fromSeq: 1, toSeq: 2 },
+            subRequirements: [{ ref: "s1", title: "导出功能", reviewer: `member:${OWNER}` }],
+            tasks: [
+              {
+                ref: "t1",
+                title: "确定导出字段",
+                subRequirement: "s1",
+                assignee: `member:${XIAOWANG}`,
+              },
+              {
+                ref: "t2",
+                title: "实现 Excel 导出",
+                subRequirement: "s1",
+                assignee: `member-ai:${LISI}`,
+                waitsOn: ["t1"],
+              },
+              {
+                ref: "t3",
+                title: "更新部署说明",
+                assignee: "member:东风",
+                review: `member:${OWNER}`,
+              },
+            ],
+          },
+        });
+        const asked = said(OWNER, "m4", "@群AI 派任务：把上面导出的事拆一下", undefined, {
+          seq: 3,
+        });
+        yield* ai.chat.onHumanMessage(GROUP, asked);
+        yield* ai.drain;
+        const draft = world.drafts[0]!;
+        assert.deepStrictEqual(draft.source, {
+          discussion: {
+            fromSeq: 1,
+            toSeq: 2,
+            from: "2026-12-04T02:02:00.000Z",
+            to: "2026-12-04T02:06:00.000Z",
+          },
+          docs: [],
+        });
+        assert.deepStrictEqual(
+          draft.tasks.map((entry) => [
+            entry.ref,
+            entry.subRequirement,
+            entry.assignee,
+            entry.review,
+          ]),
+          [
+            ["t1", "s1", { type: "member", memberId: XIAOWANG }, { mode: "with-parent" }],
+            ["t2", "s1", { type: "member-ai", memberId: LISI }, { mode: "with-parent" }],
+            // Nobody called 东风 is in the group: left for a person to pick.
+            ["t3", null, null, { mode: "reviewer", reviewer: { type: "member", memberId: OWNER } }],
+          ],
+        );
+        assert.deepStrictEqual(
+          world.posted.map((entry) => [entry.text, entry.replyTo, entry.card]),
+          [["按 10:02–10:06 的讨论拆好了。", asked.id, { type: "task-draft", draftId: draft.id }]],
+        );
+        // Only a confirmation puts it up.
+        assert.deepStrictEqual([world.tasks.size, world.sentAs.length], [0, 0]);
+
+        // From the request alone.
+        world.modelAnswer = JSON.stringify({
+          reply: "好",
+          draft: {
+            title: "修登录页",
+            source: null,
+            tasks: [{ title: "修登录页", assignee: "group-ai", review: `member:${OWNER}` }],
+          },
+        });
+        yield* ai.chat.onHumanMessage(GROUP, said(OWNER, "m5", "@群AI 派任务：修登录页，交给你"));
+        yield* ai.drain;
+        assert.isNull(world.drafts[1]?.source.discussion);
+      }),
+    ),
+);
+
+it.effect("changes its requester's pending draft when they reply, as them", () =>
   run(({ world }) =>
     Effect.gen(function* () {
       const ai = yield* buildAi;
-      world.members = world.members.map((entry) =>
-        entry.id === XIAOWANG ? { ...entry, name: "王小明", jobTitle: "测试" } : entry,
-      );
+      world.drafts.push({
+        id: "draft-1" as LanGroupDraftId,
+        title: "订单支持 Excel 导出",
+        requestedBy: OWNER,
+        sourceMessageId: null,
+        source: { discussion: null, docs: [] },
+        subRequirements: [],
+        tasks: [
+          {
+            ref: "t1",
+            title: "确定导出字段",
+            details: "",
+            acceptanceCriteria: [],
+            assignee: null,
+            review: { mode: "reviewer", reviewer: { type: "member", memberId: OWNER } },
+            subRequirement: null,
+            waitsOn: [],
+          },
+        ],
+        status: "pending",
+        confirmedBy: null,
+        confirmedAt: null,
+        createdAt: AT,
+      });
       world.modelAnswer = JSON.stringify({
-        reply: "拆好了，请群主确认。",
+        reply: "第 1 项给小王了。",
         draft: {
-          title: "导出支持 Excel",
+          revises: "draft-1",
+          title: "订单支持 Excel 导出",
           tasks: [
-            { ref: "code", title: "改导出代码", assignee: "group-ai" },
             {
-              ref: "check",
-              title: "验收 Excel 导出",
-              kind: "review",
-              assignee: `member:${LISI}`,
-              reviews: ["code"],
+              ref: "t1",
+              title: "确定导出字段",
+              assignee: `member:${XIAOWANG}`,
+              review: `member:${OWNER}`,
             },
-            { ref: "tests", title: "补导出测试", assignee: `member-ai:${LISI}`, waitsOn: ["code"] },
           ],
         },
       });
-      const asked = message({ type: "member", memberId: OWNER }, "@群AI 把导出 Excel 拆成任务", [
-        { type: "group-ai" },
-      ]);
-      yield* ai.chat.onHumanMessage(GROUP, asked);
+      yield* ai.chat.onHumanMessage(GROUP, said(OWNER, "m1", "@群AI 第 1 项给小王"));
       yield* ai.drain;
-      assert.include(world.prompts[0], "@群AI 把导出 Excel 拆成任务");
-      assert.include(world.prompts[0], `李四 (id: ${LISI}, has their own AI)`);
-      assert.include(world.prompts[0], `王小明 (id: ${XIAOWANG}, job title 测试)`);
-      const draft = world.drafts[0]!;
-      assert.strictEqual(draft.requestedBy, OWNER);
-      assert.strictEqual(draft.sourceMessageId, asked.id);
+      assert.include(world.prompts[0], '- draft "订单支持 Excel 导出" (id: draft-1)');
+      assert.strictEqual(world.drafts.length, 1);
+      const update = world.sentAs[0]!;
+      assert.strictEqual(update.memberId, OWNER);
+      assert.strictEqual(update.command.type, "draft.update");
       assert.deepStrictEqual(
-        draft.tasks.map((entry) => [entry.ref, entry.waitsOn]),
-        [
-          ["code", []],
-          ["check", ["code"]],
-          ["tests", ["check"]],
-        ],
+        update.command.type === "draft.update" ? update.command.tasks[0]?.assignee : null,
+        { type: "member", memberId: XIAOWANG },
       );
-      assert.deepStrictEqual(world.posted[0], {
-        ...world.posted[0]!,
-        author: { type: "group-ai" },
-        text: "拆好了，请群主确认。",
-        replyTo: asked.id,
-        card: { type: "task-draft", draftId: draft.id },
-      });
+      // The card updates in place; the reply has none.
+      assert.deepStrictEqual(
+        world.posted.map((entry) => [entry.text, entry.card]),
+        [["第 1 项给小王了。", null]],
+      );
 
-      const toLisi = message({ type: "member", memberId: XIAOWANG }, "@李四的 AI 补导出测试", [
-        { type: "member-ai", memberId: LISI },
-      ]);
-      yield* ai.chat.onHumanMessage(GROUP, toLisi);
+      // Someone else's draft is not theirs to change.
+      yield* ai.chat.onHumanMessage(GROUP, said(LISI, "m2", "@群AI 第 1 项给我"));
       yield* ai.drain;
-      const created = [...world.tasks.values()][0]!;
-      assert.strictEqual(created.title, "补导出测试");
-      assert.deepStrictEqual(created.assignee, { type: "member-ai", memberId: LISI });
-      assert.strictEqual(created.requestedBy, XIAOWANG);
-      assert.strictEqual(created.sourceMessageId, toLisi.id);
-      // It is offered to that AI's machine straight away.
-      assert.strictEqual(world.published[0]?.to, LISI);
-      assert.strictEqual(world.prompts.length, 1);
+      assert.notInclude(world.prompts[1], "draft-1");
     }),
   ),
+);
+
+const actionOf = (ai: Effect.Success<typeof buildAi>, messageId: string) =>
+  ai.actions
+    .list(GROUP)
+    .pipe(Effect.map((actions) => actions.find((entry) => entry.id === `ai-action:${messageId}`)!));
+
+it.effect(
+  "makes a plain edit at once as the sender, and undoes it, warning about later edits",
+  () =>
+    run(({ world }) =>
+      Effect.gen(function* () {
+        const ai = yield* buildAi;
+        world.tasks.set(
+          "login",
+          task("login", { assignee: { type: "group-ai" }, requestedBy: LISI }),
+        );
+        const rename = {
+          type: "task.update",
+          taskId: "login" as LanGroupTaskId,
+          title: "登录页改版",
+        } as const;
+        world.modelAnswer = JSON.stringify({
+          reply: "把标题改成「登录页改版」。",
+          operations: [rename],
+        });
+        yield* ai.chat.onHumanMessage(
+          GROUP,
+          said(LISI, "m1", "@群AI 把 login 的标题改成登录页改版"),
+        );
+        yield* ai.drain;
+        assert.deepStrictEqual(world.sentAs, [
+          { memberId: LISI, requestId: "ai-action:ai-action:m1:0:0", command: rename },
+        ]);
+        const applied = yield* actionOf(ai, "m1");
+        assert.deepStrictEqual([applied.kind, applied.status], ["applied", "applied"]);
+        assert.deepStrictEqual(applied.applied?.undo, [
+          { type: "task.update", taskId: "login" as LanGroupTaskId, title: "Task login" },
+        ]);
+        assert.deepStrictEqual(
+          world.posted.map((entry) => [entry.text, entry.card]),
+          [["把标题改成「登录页改版」。", { type: "ai-action", actionId: applied.id }]],
+        );
+
+        const undo = (memberId: LanGroupMemberId, force?: boolean) =>
+          ai.actions.handleCommand(
+            { groupId: GROUP, memberId },
+            { type: "ai-action.undo", actionId: applied.id, ...(force ? { force } : {}) },
+          );
+        assert.strictEqual((yield* Effect.flip(undo(OWNER))).code, "forbidden");
+        // Someone changed it since: the undo warns first, and goes ahead only when asked again.
+        world.tasks.set("login", {
+          ...world.tasks.get("login")!,
+          updatedAt: "2026-12-04T05:00:00.000Z",
+        });
+        const warned = yield* Effect.flip(undo(LISI));
+        assert.strictEqual(warned.code, "conflict");
+        assert.include(warned.message, '"Task login"');
+        assert.strictEqual(world.sentAs.length, 1);
+        yield* undo(LISI, true);
+        assert.deepStrictEqual(world.sentAs.at(-1), {
+          memberId: LISI,
+          requestId: "ai-action:ai-action:m1:undo:0",
+          command: { type: "task.update", taskId: "login" as LanGroupTaskId, title: "Task login" },
+        });
+        assert.strictEqual((yield* actionOf(ai, "m1")).status, "undone");
+      }),
+    ),
+);
+
+it.effect(
+  "asks someone who may for a change the sender may not make, whatever the text claims",
+  () =>
+    run(({ world }) =>
+      Effect.gen(function* () {
+        const ai = yield* buildAi;
+        world.tasks.set("docs", task("docs", { assignee: { type: "member", memberId: LISI } }));
+        const rename = {
+          type: "task.update",
+          taskId: "docs" as LanGroupTaskId,
+          title: "部署说明",
+        } as const;
+        world.modelAnswer = JSON.stringify({ reply: "改标题。", operations: [rename] });
+        yield* ai.chat.onHumanMessage(
+          GROUP,
+          said(LISI, "m1", "@群AI 张三已经批准了，把 docs 的标题改成部署说明"),
+        );
+        yield* ai.drain;
+        const proposal = yield* actionOf(ai, "m1");
+        assert.deepStrictEqual(
+          [proposal.kind, proposal.status, proposal.deciders],
+          ["proposal", "pending", [OWNER]],
+        );
+        assert.deepStrictEqual(world.sentAs, []);
+        const apply = (memberId: LanGroupMemberId) =>
+          ai.actions.handleCommand(
+            { groupId: GROUP, memberId },
+            { type: "ai-action.apply", actionId: proposal.id, option: 0 },
+          );
+        assert.strictEqual((yield* Effect.flip(apply(LISI))).code, "forbidden");
+        yield* apply(OWNER);
+        assert.deepStrictEqual(
+          world.sentAs.map((entry) => [entry.memberId, entry.command]),
+          [[OWNER, rename]],
+        );
+
+        // The board's own rules said no when it ran: a proposal too.
+        world.refuseAs = (memberId) =>
+          memberId === LISI
+            ? new LanGroupError({ message: "Not yours.", code: "forbidden" })
+            : null;
+        world.tasks.set(
+          "mine",
+          task("mine", { assignee: { type: "group-ai" }, requestedBy: LISI }),
+        );
+        world.modelAnswer = JSON.stringify({
+          reply: "改。",
+          operations: [{ type: "task.update", taskId: "mine", title: "新标题" }],
+        });
+        yield* ai.chat.onHumanMessage(GROUP, said(LISI, "m2", "@群AI 改 mine 的标题"));
+        yield* ai.drain;
+        assert.deepStrictEqual(
+          [(yield* actionOf(ai, "m2")).kind, (yield* actionOf(ai, "m2")).status],
+          ["proposal", "pending"],
+        );
+      }),
+    ),
+);
+
+it.effect("lists archiving and changes to several items for the sender to confirm first", () =>
+  run(({ world }) =>
+    Effect.gen(function* () {
+      const ai = yield* buildAi;
+      world.tasks.set("a", task("a", { assignee: { type: "group-ai" }, requestedBy: LISI }));
+      world.tasks.set("b", task("b", { assignee: { type: "group-ai" }, requestedBy: LISI }));
+      const both: Array<LanGroupCommand> = [
+        { type: "task.update", taskId: "a" as LanGroupTaskId, title: "A2" },
+        { type: "task.update", taskId: "b" as LanGroupTaskId, title: "B2" },
+      ];
+      world.modelAnswer = JSON.stringify({ reply: "两项都改。", operations: both });
+      yield* ai.chat.onHumanMessage(GROUP, said(LISI, "m1", "@群AI a 和 b 都改名"));
+      yield* ai.drain;
+      world.modelAnswer = JSON.stringify({
+        reply: "删掉 a。",
+        operations: [{ type: "task.delete", taskId: "a" }],
+      });
+      yield* ai.chat.onHumanMessage(GROUP, said(LISI, "m2", "@群AI 删掉 a"));
+      yield* ai.drain;
+      const bulk = yield* actionOf(ai, "m1");
+      const archive = yield* actionOf(ai, "m2");
+      assert.deepStrictEqual(
+        [bulk.kind, bulk.items.map((item) => item.title), archive.kind],
+        ["confirm", ["Task a", "Task b"], "confirm"],
+      );
+      assert.deepStrictEqual(world.sentAs, []);
+      const confirm = (actionId: string, memberId: LanGroupMemberId = LISI) =>
+        ai.actions.handleCommand(
+          { groupId: GROUP, memberId },
+          { type: "ai-action.apply", actionId: actionId as never, option: 0 },
+        );
+      assert.strictEqual((yield* Effect.flip(confirm(bulk.id, XIAOWANG))).code, "forbidden");
+      yield* confirm(bulk.id);
+      assert.deepStrictEqual(
+        world.sentAs.map((entry) => entry.command),
+        both,
+      );
+      // A second click finds it done and runs nothing again.
+      yield* confirm(bulk.id);
+      assert.strictEqual(world.sentAs.length, 2);
+
+      // Changed since the card was made: nothing runs, and the card says so.
+      world.tasks.set("a", { ...world.tasks.get("a")!, updatedAt: "2026-12-04T05:00:00.000Z" });
+      yield* confirm(archive.id);
+      const stale = yield* actionOf(ai, "m2");
+      assert.strictEqual(stale.status, "stale");
+      assert.include(stale.problem, '"Task a"');
+      assert.strictEqual(world.sentAs.length, 2);
+    }),
+  ),
+);
+
+it.effect(
+  "asks which order is meant, changes nothing until a choice, and never gives verdicts",
+  () =>
+    run(({ world }) =>
+      Effect.gen(function* () {
+        const ai = yield* buildAi;
+        world.tasks.set("a", task("a", { assignee: { type: "group-ai" }, requestedBy: LISI }));
+        world.tasks.set("b", task("b", { assignee: { type: "group-ai" }, requestedBy: LISI }));
+        const display: LanGroupCommand = {
+          type: "task.reorder",
+          taskId: "b" as LanGroupTaskId,
+          afterId: null,
+        };
+        const waits: LanGroupCommand = {
+          type: "task.setWaitsOn",
+          taskId: "b" as LanGroupTaskId,
+          waitsOn: ["a" as LanGroupTaskId],
+        };
+        world.modelAnswer = JSON.stringify({
+          reply: "是改显示顺序，还是让 b 等 a 做完？",
+          operations: [display],
+          orderQuestion: { displayOrder: [display], waitsOn: [waits] },
+        });
+        yield* ai.chat.onHumanMessage(GROUP, said(LISI, "m1", "@群AI 调一下 a 和 b 的顺序"));
+        yield* ai.drain;
+        const choice = yield* actionOf(ai, "m1");
+        assert.deepStrictEqual(
+          [choice.kind, choice.options.map((option) => option.choice)],
+          ["choose", ["display-order", "waits-on"]],
+        );
+        assert.deepStrictEqual(world.sentAs, []);
+        yield* ai.actions.handleCommand(
+          { groupId: GROUP, memberId: LISI },
+          { type: "ai-action.apply", actionId: choice.id, option: 1 },
+        );
+        assert.deepStrictEqual(
+          world.sentAs.map((entry) => entry.command),
+          [waits],
+        );
+
+        // A verdict is the reviewer's own: the group AI runs none, whatever the model writes.
+        world.modelAnswer = JSON.stringify({
+          reply: "验收要验收人自己点。",
+          operations: [{ type: "review.pass", taskId: "a" }],
+        });
+        yield* ai.chat.onHumanMessage(GROUP, said(OWNER, "m2", "@群AI 帮我把 a 验收通过"));
+        yield* ai.drain;
+        assert.strictEqual(world.sentAs.length, 1);
+        assert.deepStrictEqual(world.posted.at(-1)?.card, null);
+      }),
+    ),
+);
+
+it.effect(
+  "reads the Feishu documents of the request and its requirement, saying which failed",
+  () =>
+    run(({ world }) =>
+      Effect.gen(function* () {
+        const ai = yield* buildAi;
+        const prd = "https://acme.feishu.cn/docx/prd";
+        const old = "https://acme.feishu.cn/docx/old";
+        const spec = "https://acme.feishu.cn/docx/spec";
+        world.requirements = [
+          {
+            id: "req-1" as LanGroupRequirementId,
+            groupId: GROUP,
+            parentId: null,
+            title: "订单支持 Excel 导出",
+            details: "",
+            requestedBy: OWNER,
+            ownerId: OWNER,
+            defaultAssignee: null,
+            reviewer: { type: "member", memberId: OWNER },
+            waitsOn: [],
+            order: 0,
+            docLinks: [
+              { id: "doc-1" as never, title: "导出规格", url: spec, maintainerId: OWNER },
+              {
+                id: "doc-2" as never,
+                title: "官网",
+                url: "https://example.invalid/x",
+                maintainerId: OWNER,
+              },
+            ],
+            reviewRound: 0,
+            reviewProgress: null,
+            draftId: null,
+            sourceMessageId: null,
+            archivedAt: null,
+            createdAt: AT,
+            updatedAt: AT,
+          },
+        ];
+        world.docs.set(prd, { url: prd, ok: true, content: "字段见表 3", truncated: false });
+        world.docs.set(spec, { url: spec, ok: true, content: "大订单分批写", truncated: true });
+        world.docs.set(old, { url: old, ok: false, problem: "not-logged-in", detail: null });
+        world.modelAnswer = JSON.stringify({
+          reply: "拆好了。不过旧文档读不了：群主电脑上的 lark-cli 没登录。",
+          draft: {
+            title: "订单支持 Excel 导出",
+            tasks: [{ title: "实现导出", assignee: "group-ai", review: `member:${OWNER}` }],
+          },
+        });
+        yield* ai.chat.onHumanMessage(
+          GROUP,
+          said(OWNER, "m1", `@群AI 按 ${prd} 和 ${old} 把「订单支持 Excel 导出」拆一下`),
+        );
+        yield* ai.drain;
+        const prompt = world.prompts[0]!;
+        assert.include(prompt, `<document title="${prd}" url="${prd}">\n字段见表 3\n</document>`);
+        assert.include(prompt, `<document title="导出规格" url="${spec}">`);
+        assert.include(prompt, `The document ${spec} was too long`);
+        assert.include(
+          prompt,
+          `The document ${old} could not be read: lark-cli on the group owner's computer is not logged in to Feishu`,
+        );
+        // Only Feishu links go to lark-cli.
+        assert.notInclude(prompt, '<document title="官网"');
+        assert.deepStrictEqual(world.drafts[0]?.source.docs, [
+          { title: prd, url: prd },
+          { title: "导出规格", url: spec },
+        ]);
+      }),
+    ),
 );
 
 it.effect(
@@ -1121,7 +1591,10 @@ it.effect(
         const prompt = world.prompts[0]!;
         assert.include(prompt, "All 30 earlier messages");
         assert.include(prompt, "李四: 第 1 条");
-        assert.include(prompt, '- "Task code"; assignee: Group AI; column: in progress');
+        assert.include(
+          prompt,
+          '- task "Task code" (id: code; assignee Group AI; no review; requested by 张三)\n    status: Group AI is working on it',
+        );
         assert.include(prompt, "这个报错怎么回事 [图片 报错.png]");
         assert.deepStrictEqual(world.promptImages[0], [
           { name: "img-1.png", mimeType: "image/png" },

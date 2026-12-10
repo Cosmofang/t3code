@@ -189,54 +189,33 @@ describe("LanGroupComposer", () => {
     await expect.element(again.getByRole("textbox", { name: "Group message" })).toHaveValue("");
   });
 
-  it("asks how to run the steps when a message hands work to several AIs and people", async () => {
+  it("sends a message that @s AIs and people as it is, with nothing to confirm", async () => {
     using sent = group();
-    await using screen = await render(<Group />);
+    await using _screen = await render(<Group />);
     await userEvent.type(textbox(), "@李四's");
     await userEvent.keyboard("{Enter}");
     await userEvent.type(textbox(), "改导出代码，做完后 @小");
     await userEvent.keyboard("{Enter}");
     await userEvent.type(textbox(), "验收");
     await userEvent.keyboard("{Enter}");
-    const steps = screen.getByRole("region", { name: "Steps this message hands out" });
-    await expect.element(steps).toBeVisible();
-    expect(sent.sent("message.send")).toEqual([]);
-    await expect
-      .element(screen.getByRole("textbox", { name: "Title of step 1" }))
-      .toHaveValue("改导出代码");
-    await screen.getByRole("textbox", { name: "Title of step 2" }).fill("验收导出");
-    await screen.getByRole("button", { name: "At the same time" }).click();
-    await screen.getByRole("button", { name: "Send with these steps" }).click();
     await vi.waitFor(() => expect(sent.sent("message.send")).toHaveLength(1));
     const command = sent.sent("message.send")[0]![1];
     assert(command.type === "message.send");
-    expect(command.mentionSpans?.map((span) => command.text.slice(span.start, span.end))).toEqual([
-      "@李四's AI",
-      "@小王",
-    ]);
-    expect(command).toMatchObject({
+    expect(command).toEqual({
+      type: "message.send",
       text: "@李四's AI 改导出代码，做完后 @小王 验收",
       mentions: [
         { type: "member-ai", memberId: "member-lisi" },
         { type: "member", memberId: "member-xiaowang" },
       ],
-      workPlan: {
-        mode: "parallel",
-        steps: [
-          {
-            assignee: { type: "member-ai", memberId: "member-lisi" },
-            title: "改导出代码",
-            details: "改导出代码",
-          },
-          {
-            assignee: { type: "member", memberId: "member-xiaowang" },
-            title: "验收导出",
-            details: "验收",
-          },
-        ],
-      },
+      replyTo: null,
+      mentionSpans: command.mentionSpans,
     });
-    await expect.element(steps).not.toBeInTheDocument();
+    expect(command.mentionSpans?.map((span) => command.text.slice(span.start, span.end))).toEqual([
+      "@李四's AI",
+      "@小王",
+    ]);
+    await expect.element(textbox()).toHaveValue("");
   });
 
   it("explains an unreachable group owner and keeps the message to send again", async () => {

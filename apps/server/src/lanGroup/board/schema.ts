@@ -95,6 +95,52 @@ export const ensureLanGroupBoardSchema = Effect.gen(function* () {
     ON lan_group_drafts (group_id, created_at)
   `;
   yield* sql.withTransaction(ensureRequirements);
+  yield* sql.withTransaction(ensureDraftPlans);
+});
+
+const decodeOldDraftTasks = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
+);
+const encodeDraftTasks = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.Unknown)));
+
+/**
+ * Drafts with sub-requirements, a source line, people left to pick, and who confirmed them.
+ * Older drafts keep their work tasks, reviewed with the requirement.
+ */
+const ensureDraftPlans = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = new Set(
+    (yield* sql<{ readonly name: string }>`PRAGMA table_info(lan_group_drafts)`).map(
+      (column) => column.name,
+    ),
+  );
+  if (columns.has("sub_requirements")) return;
+  for (const [name, definition] of [
+    ["sub_requirements", "TEXT NOT NULL DEFAULT '[]'"],
+    ["source", `TEXT NOT NULL DEFAULT '{"discussion":null,"docs":[]}'`],
+    ["confirmed_by", "TEXT"],
+    ["confirmed_at", "TEXT"],
+  ] as const) {
+    yield* sql.unsafe(`ALTER TABLE lan_group_drafts ADD COLUMN ${name} ${definition}`);
+  }
+  const rows = yield* sql<{ readonly draft_id: string; readonly tasks: string }>`
+    SELECT draft_id, tasks FROM lan_group_drafts
+  `;
+  for (const row of rows) {
+    const old = yield* decodeOldDraftTasks(row.tasks);
+    const work = old.filter((task) => task.kind !== "review");
+    const refs = new Set(work.map((task) => task.ref));
+    const tasks = work.map(({ kind: _kind, reviews: _reviews, ...task }) => ({
+      ...task,
+      review: { mode: "with-parent" },
+      subRequirement: null,
+      waitsOn: (Array.isArray(task.waitsOn) ? task.waitsOn : []).filter((ref) => refs.has(ref)),
+    }));
+    yield* sql`
+      UPDATE lan_group_drafts SET tasks = ${yield* encodeDraftTasks(tasks)}
+      WHERE draft_id = ${row.draft_id}
+    `;
+  }
 });
 
 /**

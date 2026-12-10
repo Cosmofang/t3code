@@ -3,11 +3,11 @@ import type {
   LanGroupAssignee,
   LanGroupAttachment,
   LanGroupTaskOrigin,
-  LanGroupWorkPlan,
   LanGroupCommand,
   LanGroupCommandResult,
   LanGroupDraft,
-  LanGroupDraftTask,
+  LanGroupDraftContent,
+  LanGroupDraftSource,
   LanGroupError,
   LanGroupId,
   LanGroupMemberId,
@@ -32,6 +32,7 @@ export type LanGroupBoardCommand = Extract<
     readonly type:
       | "draft.confirm"
       | "draft.discard"
+      | "draft.update"
       | "task.complete"
       | "review.pass"
       | "review.return"
@@ -116,17 +117,16 @@ export class LanGroupBoard extends Context.Service<
       change: LanGroupTaskChange,
       job: { readonly offered: boolean; readonly accepted: boolean },
     ) => Effect.Effect<LanGroupTask, LanGroupError>;
-    /** The group AI's plan, shown as a draft card until the owner confirms it. */
+    /** The group AI's plan, shown as a draft card until its requester or the owner confirms it. */
     readonly createDraft: (
       groupId: LanGroupId,
-      input: {
-        readonly title: string;
+      input: LanGroupDraftContent & {
         readonly requestedBy: LanGroupMemberId;
         readonly sourceMessageId: LanGroupMessageId | null;
-        readonly tasks: ReadonlyArray<LanGroupDraftTask>;
+        readonly source: LanGroupDraftSource;
       },
     ) => Effect.Effect<LanGroupDraft, LanGroupError>;
-    /** A single standalone task straight onto the board, for "@某人的AI do this". */
+    /** A single standalone task straight onto the board, made by the host itself. */
     readonly createTask: (
       groupId: LanGroupId,
       input: {
@@ -138,19 +138,6 @@ export class LanGroupBoard extends Context.Service<
         readonly sourceMessageId: LanGroupMessageId | null;
       } & LanGroupNewTaskExtras,
     ) => Effect.Effect<LanGroupTask, LanGroupError>;
-    /**
-     * The steps of a message's work plan onto the board in one transaction: in order, each step
-     * waits on the one before; at once, none waits. Returns the tasks in step order.
-     */
-    readonly createWorkPlan: (
-      groupId: LanGroupId,
-      input: {
-        readonly plan: LanGroupWorkPlan;
-        readonly requestedBy: LanGroupMemberId;
-        readonly sourceMessageId: LanGroupMessageId;
-        readonly attachments: ReadonlyArray<LanGroupAttachment>;
-      },
-    ) => Effect.Effect<ReadonlyArray<LanGroupTask>, LanGroupError>;
     readonly getTask: (
       groupId: LanGroupId,
       taskId: LanGroupTaskId,

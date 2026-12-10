@@ -46,6 +46,8 @@ export const LanGroupRequirementId = TrimmedNonEmptyString.pipe(
 export type LanGroupRequirementId = typeof LanGroupRequirementId.Type;
 export const LanGroupDocLinkId = TrimmedNonEmptyString.pipe(Schema.brand("LanGroupDocLinkId"));
 export type LanGroupDocLinkId = typeof LanGroupDocLinkId.Type;
+export const LanGroupAiActionId = TrimmedNonEmptyString.pipe(Schema.brand("LanGroupAiActionId"));
+export type LanGroupAiActionId = typeof LanGroupAiActionId.Type;
 
 export const lanGroupJobId = (taskId: LanGroupTaskId, round: number): LanGroupJobId =>
   LanGroupJobId.make(`${taskId}#${round}`);
@@ -200,8 +202,10 @@ export const LanGroupAttachment = Schema.Struct({
 export type LanGroupAttachment = typeof LanGroupAttachment.Type;
 
 export const LanGroupMessageCard = Schema.Union([
-  /** A plan the group AI drafted; the owner confirms it onto the group board. */
+  /** A plan the group AI drafted; its requester or the owner confirms it onto the group board. */
   Schema.Struct({ type: Schema.Literal("task-draft"), draftId: LanGroupDraftId }),
+  /** Board changes the group AI made, or asks to make, for the person who asked it. */
+  Schema.Struct({ type: Schema.Literal("ai-action"), actionId: LanGroupAiActionId }),
   /** The one card per AI task that updates in place: started, pull request, waiting for review. */
   Schema.Struct({ type: Schema.Literal("task-progress"), taskId: LanGroupTaskId }),
   Schema.Struct({
@@ -245,10 +249,6 @@ export const LanGroupMessage = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type LanGroupMessage = typeof LanGroupMessage.Type;
-
-/** Drafts only: work is something to do; a review checks the work in `reviews`. */
-export const LanGroupTaskKind = Schema.Literals(["work", "review"]);
-export type LanGroupTaskKind = typeof LanGroupTaskKind.Type;
 
 export const LanGroupJobStage = Schema.Literals([
   "offered",
@@ -432,18 +432,54 @@ export const LanGroupTask = Schema.Struct({
 });
 export type LanGroupTask = typeof LanGroupTask.Type;
 
+/** How a draft task is reviewed; a null reviewer is someone the group AI could not tell. */
+export const LanGroupDraftReview = Schema.Union([
+  /** With its sub-requirement's whole review; directly under the requirement, its requester's. */
+  Schema.Struct({ mode: Schema.Literal("with-parent") }),
+  Schema.Struct({ mode: Schema.Literal("reviewer"), reviewer: Schema.NullOr(LanGroupAssignee) }),
+]);
+export type LanGroupDraftReview = typeof LanGroupDraftReview.Type;
+
 export const LanGroupDraftTask = Schema.Struct({
-  /** Names the task inside the draft; `waitsOn` and `reviews` use these. */
+  /** Names the task inside the draft; `waitsOn` uses these. */
   ref: TrimmedNonEmptyString,
   title: TrimmedNonEmptyString,
   details: Schema.String,
   acceptanceCriteria: Schema.Array(Schema.String),
-  kind: LanGroupTaskKind,
-  assignee: LanGroupAssignee,
+  /** Null: the request did not say who, so a person picks before confirming. */
+  assignee: Schema.NullOr(LanGroupAssignee),
+  review: LanGroupDraftReview,
+  /** The ref of its sub-requirement; null: directly under the requirement. */
+  subRequirement: Schema.NullOr(TrimmedNonEmptyString),
   waitsOn: Schema.Array(TrimmedNonEmptyString),
-  reviews: Schema.Array(TrimmedNonEmptyString),
 });
 export type LanGroupDraftTask = typeof LanGroupDraftTask.Type;
+
+export const LanGroupDraftSubRequirement = Schema.Struct({
+  ref: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  /** Gives the whole review of its tasks; null until someone picks. */
+  reviewer: Schema.NullOr(LanGroupAssignee),
+  /** Refs of sub-requirements that must pass first. */
+  waitsOn: Schema.Array(TrimmedNonEmptyString),
+});
+export type LanGroupDraftSubRequirement = typeof LanGroupDraftSubRequirement.Type;
+
+/** What the group AI built a draft from, for the card's "根据 …" line. */
+export const LanGroupDraftSource = Schema.Struct({
+  /** The stretch of chat it summarised; null: only the message that asked. */
+  discussion: Schema.NullOr(
+    Schema.Struct({
+      fromSeq: NonNegativeInt,
+      toSeq: NonNegativeInt,
+      from: IsoDateTime,
+      to: IsoDateTime,
+    }),
+  ),
+  /** Documents it read. */
+  docs: Schema.Array(Schema.Struct({ title: TrimmedNonEmptyString, url: TrimmedNonEmptyString })),
+});
+export type LanGroupDraftSource = typeof LanGroupDraftSource.Type;
 
 export const LanGroupDraftStatus = Schema.Literals(["pending", "confirmed", "discarded"]);
 export type LanGroupDraftStatus = typeof LanGroupDraftStatus.Type;
@@ -453,11 +489,24 @@ export const LanGroupDraft = Schema.Struct({
   title: TrimmedNonEmptyString,
   requestedBy: LanGroupMemberId,
   sourceMessageId: Schema.NullOr(LanGroupMessageId),
+  source: LanGroupDraftSource,
+  subRequirements: Schema.Array(LanGroupDraftSubRequirement),
   tasks: Schema.Array(LanGroupDraftTask),
   status: LanGroupDraftStatus,
+  /** confirmed: who and when. */
+  confirmedBy: Schema.NullOr(LanGroupMemberId),
+  confirmedAt: Schema.NullOr(IsoDateTime),
   createdAt: IsoDateTime,
 });
 export type LanGroupDraft = typeof LanGroupDraft.Type;
+
+/** What the requester or owner may change on a pending draft; the rest stays. */
+export const LanGroupDraftContent = Schema.Struct({
+  title: TrimmedNonEmptyString,
+  subRequirements: Schema.Array(LanGroupDraftSubRequirement),
+  tasks: Schema.Array(LanGroupDraftTask),
+});
+export type LanGroupDraftContent = typeof LanGroupDraftContent.Type;
 
 export const LanGroupJob = Schema.Struct({
   id: LanGroupJobId,
@@ -646,71 +695,6 @@ export type LanGroupTaskChangeProposal = typeof LanGroupTaskChangeProposal.Type;
 export const LanGroupJobDecision = Schema.Literals(["accept", "decline"]);
 export type LanGroupJobDecision = typeof LanGroupJobDecision.Type;
 
-export const LanGroupSnapshot = Schema.Struct({
-  group: LanGroupInfo,
-  me: LanGroupMemberId,
-  members: Schema.Array(LanGroupMember),
-  /** The newest messages, oldest first. */
-  messages: Schema.Array(LanGroupMessage),
-  requirements: Schema.Array(LanGroupRequirement),
-  tasks: Schema.Array(LanGroupTask),
-  drafts: Schema.Array(LanGroupDraft),
-  /** Requests of AIs at work that are pending or were settled recently. */
-  jobRequests: Schema.optional(Schema.Array(LanGroupJobRequest)),
-  /** Task changes AIs proposed that are pending or were settled recently. */
-  taskChanges: Schema.optional(Schema.Array(LanGroupTaskChangeProposal)),
-  /** The last event sequence the snapshot includes; subscribe after it. */
-  lastSeq: NonNegativeInt,
-  /** The last message sequence `me` has read. */
-  readSeq: NonNegativeInt,
-  /** Owner only: the current invite link. */
-  inviteUrl: Schema.NullOr(Schema.String),
-});
-export type LanGroupSnapshot = typeof LanGroupSnapshot.Type;
-
-export const LanGroupEvent = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("group.updated"), group: LanGroupInfo }),
-  Schema.Struct({ type: Schema.Literal("member.upserted"), member: LanGroupMember }),
-  Schema.Struct({ type: Schema.Literal("member.removed"), memberId: LanGroupMemberId }),
-  Schema.Struct({ type: Schema.Literal("message.upserted"), message: LanGroupMessage }),
-  Schema.Struct({
-    type: Schema.Literal("requirement.upserted"),
-    requirement: LanGroupRequirement,
-  }),
-  Schema.Struct({ type: Schema.Literal("task.upserted"), task: LanGroupTask }),
-  Schema.Struct({ type: Schema.Literal("draft.upserted"), draft: LanGroupDraft }),
-  /** Only to the member it is about. */
-  Schema.Struct({ type: Schema.Literal("read.updated"), readSeq: NonNegativeInt }),
-  /** Members' read positions that moved, gathered into one event a short while apart. */
-  Schema.Struct({
-    type: Schema.Literal("reads.updated"),
-    reads: Schema.Array(Schema.Struct({ memberId: LanGroupMemberId, readSeq: NonNegativeInt })),
-  }),
-  /** Only to the member whose machine runs that AI (the host itself for the group AI). */
-  Schema.Struct({ type: Schema.Literal("job.offered"), job: LanGroupJob }),
-  Schema.Struct({ type: Schema.Literal("job.withdrawn"), jobId: LanGroupJobId }),
-  /** Only to the machine running the job's AI: a person settled one of its requests. */
-  Schema.Struct({ type: Schema.Literal("job.answered"), answer: LanGroupJobRequestAnswer }),
-  /** Only to the machine running the job's AI: someone replied to the task's progress card. */
-  Schema.Struct({ type: Schema.Literal("job.message"), message: LanGroupJobMessage }),
-  Schema.Struct({ type: Schema.Literal("job-request.upserted"), request: LanGroupJobRequest }),
-  Schema.Struct({
-    type: Schema.Literal("task-change.upserted"),
-    proposal: LanGroupTaskChangeProposal,
-  }),
-  /** Only to the removed member; the connection closes after it. */
-  Schema.Struct({ type: Schema.Literal("you.removed") }),
-  /** The host no longer has the events after the subscriber's position: take a new snapshot. */
-  Schema.Struct({ type: Schema.Literal("resync.required") }),
-]);
-export type LanGroupEvent = typeof LanGroupEvent.Type;
-
-export const LanGroupEventEnvelope = Schema.Struct({
-  seq: NonNegativeInt,
-  event: LanGroupEvent,
-});
-export type LanGroupEventEnvelope = typeof LanGroupEventEnvelope.Type;
-
 export const LanGroupJobReport = Schema.Struct({
   jobId: LanGroupJobId,
   stage: LanGroupJobStage,
@@ -727,25 +711,6 @@ export const LanGroupJobReport = Schema.Struct({
   seq: Schema.optional(NonNegativeInt),
 });
 export type LanGroupJobReport = typeof LanGroupJobReport.Type;
-
-/** One step of work a message hands out: who does it and what, with the @ already taken out. */
-export const LanGroupWorkStep = Schema.Struct({
-  assignee: LanGroupAssignee,
-  title: TrimmedNonEmptyString,
-  details: Schema.String,
-});
-export type LanGroupWorkStep = typeof LanGroupWorkStep.Type;
-
-/**
- * Work the sender confirmed before sending a message that @s several AIs or people: in order
- * (each step waits on the one before) or all at once. Without it, the host turns each @ of an AI
- * into its own task as before.
- */
-export const LanGroupWorkPlan = Schema.Struct({
-  mode: Schema.Literals(["sequential", "parallel"]),
-  steps: Schema.Array(LanGroupWorkStep).check(Schema.isMinLength(1)),
-});
-export type LanGroupWorkPlan = typeof LanGroupWorkPlan.Type;
 
 const LanGroupAttachmentIds = Schema.Array(LanGroupAttachmentId).check(
   Schema.isMaxLength(LAN_GROUP_MESSAGE_ATTACHMENTS_MAX),
@@ -774,12 +739,38 @@ export const LanGroupCommand = Schema.Union([
     /** Files uploaded with `attachment.upload` (purpose `message`) by the sender. */
     attachmentIds: Schema.optional(LanGroupAttachmentIds),
     mentionSpans: Schema.optional(Schema.Array(LanGroupMentionSpan)),
-    workPlan: Schema.optional(LanGroupWorkPlan),
   }),
   Schema.Struct({ type: Schema.Literal("read.mark"), seq: NonNegativeInt }),
-  // Owner
+  // A pending draft: its requester or the group owner. Confirming again puts nothing new up.
   Schema.Struct({ type: Schema.Literal("draft.confirm"), draftId: LanGroupDraftId }),
   Schema.Struct({ type: Schema.Literal("draft.discard"), draftId: LanGroupDraftId }),
+  /** Whoever may confirm it rewrites what it says, e.g. picks who does a task. */
+  Schema.Struct({
+    type: Schema.Literal("draft.update"),
+    draftId: LanGroupDraftId,
+    ...LanGroupDraftContent.fields,
+  }),
+  /**
+   * A button on a group AI card: run one of its options as the clicker (`option` 0 to confirm).
+   * Only its deciders; nothing runs when what it touches changed since the card was made.
+   */
+  Schema.Struct({
+    type: Schema.Literal("ai-action.apply"),
+    actionId: LanGroupAiActionId,
+    option: NonNegativeInt,
+  }),
+  /** Its deciders drop a card that waits for them. */
+  Schema.Struct({ type: Schema.Literal("ai-action.cancel"), actionId: LanGroupAiActionId }),
+  /**
+   * Who it ran as reverses what it did. Refused when what it touched changed since, unless
+   * `force` after the warning.
+   */
+  Schema.Struct({
+    type: Schema.Literal("ai-action.undo"),
+    actionId: LanGroupAiActionId,
+    force: Schema.optional(Schema.Boolean),
+  }),
+  // Owner
   Schema.Struct({
     type: Schema.Literal("group.update"),
     name: Schema.optional(LanGroupName),
@@ -1055,6 +1046,163 @@ export const LanGroupCommand = Schema.Union([
 export type LanGroupCommand = typeof LanGroupCommand.Type;
 export type LanGroupCommandType = LanGroupCommand["type"];
 
+/** Board commands the group AI may run for the person who asked it; never a review verdict. */
+const LAN_GROUP_AI_OPERATION_TYPES = [
+  "requirement.create",
+  "requirement.update",
+  "requirement.reorder",
+  "requirement.archive",
+  "requirement.restore",
+  "task.create",
+  "task.update",
+  "task.move",
+  "task.reorder",
+  "task.setWaitsOn",
+  "task.setReview",
+  "task.delete",
+  "task.restore",
+  "task.retry",
+  "docLink.add",
+  "docLink.remove",
+] as const satisfies ReadonlyArray<LanGroupCommandType>;
+export type LanGroupAiOperation = Extract<
+  LanGroupCommand,
+  { readonly type: (typeof LAN_GROUP_AI_OPERATION_TYPES)[number] }
+>;
+const isLanGroupAiOperation = (command: LanGroupCommand): command is LanGroupAiOperation =>
+  (LAN_GROUP_AI_OPERATION_TYPES as ReadonlyArray<string>).includes(command.type);
+export const LanGroupAiOperation = LanGroupCommand.pipe(
+  Schema.refine(isLanGroupAiOperation, { expected: "a board operation" }),
+);
+
+/** A requirement or task a group AI card touches, as it was when the card was last written. */
+export const LanGroupAiActionItem = Schema.Struct({
+  target: LanGroupDocLinkTarget,
+  title: Schema.String,
+  /** Its `updatedAt` then; another value now means someone changed it since. */
+  updatedAt: IsoDateTime,
+});
+export type LanGroupAiActionItem = typeof LanGroupAiActionItem.Type;
+
+export const LanGroupAiActionStatus = Schema.Literals([
+  "pending",
+  "applied",
+  "cancelled",
+  /** What it touches changed before anyone clicked; nothing ran. */
+  "stale",
+  /** Its first operation was refused; nothing ran. */
+  "failed",
+  "undone",
+]);
+export type LanGroupAiActionStatus = typeof LanGroupAiActionStatus.Type;
+
+/**
+ * Board changes the group AI made, or asks to make, for one request. `applied`: plain edits it
+ * made at once as the sender, undoable. `confirm`: archiving, or several items, waiting for the
+ * sender. `choose`: the request was unclear (display order or what waits on what); nothing runs
+ * until the sender picks. `proposal`: the sender may not make the change; one of `deciders` may.
+ */
+export const LanGroupAiAction = Schema.Struct({
+  id: LanGroupAiActionId,
+  kind: Schema.Literals(["applied", "confirm", "choose", "proposal"]),
+  requestedBy: LanGroupMemberId,
+  sourceMessageId: LanGroupMessageId,
+  options: Schema.Array(
+    Schema.Struct({
+      choice: Schema.Literals(["do", "display-order", "waits-on"]),
+      operations: Schema.Array(LanGroupAiOperation),
+    }),
+  ),
+  items: Schema.Array(LanGroupAiActionItem),
+  /** Who may click: the sender, or for a proposal those who may make the change. */
+  deciders: Schema.Array(LanGroupMemberId),
+  status: LanGroupAiActionStatus,
+  applied: Schema.NullOr(
+    Schema.Struct({
+      option: NonNegativeInt,
+      by: LanGroupMemberId,
+      at: IsoDateTime,
+      /** How many of the option's operations ran; fewer when one was refused. */
+      ran: NonNegativeInt,
+      /** What reverses it, in order; null when something it did cannot be reversed. */
+      undo: Schema.NullOr(Schema.Array(LanGroupAiOperation)),
+    }),
+  ),
+  /** Why an operation was refused, or what changed and made it stale. */
+  problem: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type LanGroupAiAction = typeof LanGroupAiAction.Type;
+
+export const LanGroupSnapshot = Schema.Struct({
+  group: LanGroupInfo,
+  me: LanGroupMemberId,
+  members: Schema.Array(LanGroupMember),
+  /** The newest messages, oldest first. */
+  messages: Schema.Array(LanGroupMessage),
+  requirements: Schema.Array(LanGroupRequirement),
+  tasks: Schema.Array(LanGroupTask),
+  drafts: Schema.Array(LanGroupDraft),
+  /** Requests of AIs at work that are pending or were settled recently. */
+  jobRequests: Schema.optional(Schema.Array(LanGroupJobRequest)),
+  /** Task changes AIs proposed that are pending or were settled recently. */
+  taskChanges: Schema.optional(Schema.Array(LanGroupTaskChangeProposal)),
+  /** Group AI cards that wait for someone, or were settled recently. */
+  aiActions: Schema.optional(Schema.Array(LanGroupAiAction)),
+  /** The last event sequence the snapshot includes; subscribe after it. */
+  lastSeq: NonNegativeInt,
+  /** The last message sequence `me` has read. */
+  readSeq: NonNegativeInt,
+  /** Owner only: the current invite link. */
+  inviteUrl: Schema.NullOr(Schema.String),
+});
+export type LanGroupSnapshot = typeof LanGroupSnapshot.Type;
+
+export const LanGroupEvent = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("group.updated"), group: LanGroupInfo }),
+  Schema.Struct({ type: Schema.Literal("member.upserted"), member: LanGroupMember }),
+  Schema.Struct({ type: Schema.Literal("member.removed"), memberId: LanGroupMemberId }),
+  Schema.Struct({ type: Schema.Literal("message.upserted"), message: LanGroupMessage }),
+  Schema.Struct({
+    type: Schema.Literal("requirement.upserted"),
+    requirement: LanGroupRequirement,
+  }),
+  Schema.Struct({ type: Schema.Literal("task.upserted"), task: LanGroupTask }),
+  Schema.Struct({ type: Schema.Literal("draft.upserted"), draft: LanGroupDraft }),
+  /** Only to the member it is about. */
+  Schema.Struct({ type: Schema.Literal("read.updated"), readSeq: NonNegativeInt }),
+  /** Members' read positions that moved, gathered into one event a short while apart. */
+  Schema.Struct({
+    type: Schema.Literal("reads.updated"),
+    reads: Schema.Array(Schema.Struct({ memberId: LanGroupMemberId, readSeq: NonNegativeInt })),
+  }),
+  /** Only to the member whose machine runs that AI (the host itself for the group AI). */
+  Schema.Struct({ type: Schema.Literal("job.offered"), job: LanGroupJob }),
+  Schema.Struct({ type: Schema.Literal("job.withdrawn"), jobId: LanGroupJobId }),
+  /** Only to the machine running the job's AI: a person settled one of its requests. */
+  Schema.Struct({ type: Schema.Literal("job.answered"), answer: LanGroupJobRequestAnswer }),
+  /** Only to the machine running the job's AI: someone replied to the task's progress card. */
+  Schema.Struct({ type: Schema.Literal("job.message"), message: LanGroupJobMessage }),
+  Schema.Struct({ type: Schema.Literal("job-request.upserted"), request: LanGroupJobRequest }),
+  Schema.Struct({
+    type: Schema.Literal("task-change.upserted"),
+    proposal: LanGroupTaskChangeProposal,
+  }),
+  Schema.Struct({ type: Schema.Literal("ai-action.upserted"), action: LanGroupAiAction }),
+  /** Only to the removed member; the connection closes after it. */
+  Schema.Struct({ type: Schema.Literal("you.removed") }),
+  /** The host no longer has the events after the subscriber's position: take a new snapshot. */
+  Schema.Struct({ type: Schema.Literal("resync.required") }),
+]);
+export type LanGroupEvent = typeof LanGroupEvent.Type;
+
+export const LanGroupEventEnvelope = Schema.Struct({
+  seq: NonNegativeInt,
+  event: LanGroupEvent,
+});
+export type LanGroupEventEnvelope = typeof LanGroupEventEnvelope.Type;
+
 export const LanGroupCommandEnvelope = Schema.Struct({
   requestId: LanGroupRequestId,
   command: LanGroupCommand,
@@ -1068,7 +1216,7 @@ export const LanGroupCommandResult = Schema.Struct({
   attachmentId: Schema.optional(LanGroupAttachmentId),
   /** message.send */
   messageId: Schema.optional(LanGroupMessageId),
-  /** task.create, job.delegate, and message.send with a work plan: the tasks created. */
+  /** task.create and job.delegate: the tasks created. */
   taskIds: Schema.optional(Schema.Array(LanGroupTaskId)),
   requirementId: Schema.optional(LanGroupRequirementId),
   docLinkId: Schema.optional(LanGroupDocLinkId),

@@ -154,7 +154,7 @@ const endsWord = (text: string, end: number) => !WORD.test(text[end] ?? "");
 export type InertRanges = ReadonlyArray<readonly [number, number]>;
 
 /** The picked mentions whose `@Label` is still intact and outside code and links, in order. */
-export function livePickedMentions(
+function livePickedMentions(
   picked: ReadonlyArray<PickedMention>,
   text: string,
   inert: InertRanges = [],

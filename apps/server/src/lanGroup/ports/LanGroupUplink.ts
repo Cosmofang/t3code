@@ -3,6 +3,7 @@ import type {
   LanGroupCommand,
   LanGroupCommandResult,
   LanGroupId,
+  LanGroupMemberId,
 } from "@t3tools/contracts";
 import { LanGroupError } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -23,6 +24,17 @@ export type LanGroupCommandRoute = (
   command: LanGroupCommand,
 ) => Effect.Effect<LanGroupCommandResult, LanGroupError>;
 
+/**
+ * A command to a group this machine hosts, sent as one of its members with that member's own
+ * permissions; a repeated request id answers with the first result.
+ */
+export type LanGroupMemberRoute = (
+  groupId: LanGroupId,
+  memberId: LanGroupMemberId,
+  requestId: string,
+  command: LanGroupCommand,
+) => Effect.Effect<LanGroupCommandResult, LanGroupError>;
+
 /** Reads a group's file: from the local store when hosted, over the member link when joined. */
 export type LanGroupAttachmentSource = (
   groupId: LanGroupId,
@@ -33,13 +45,16 @@ export class LanGroupUplink extends Context.Service<
   LanGroupUplink,
   {
     readonly send: LanGroupCommandRoute;
+    /** Host only: the group AI acting for the person who asked it, or who clicked its card. */
+    readonly sendAs: LanGroupMemberRoute;
     /** A group's file as this machine's member may read it, e.g. an image for an AI's job. */
     readonly fetchAttachment: LanGroupAttachmentSource;
     /** Host line: commands for groups this machine hosts, sent as the owner's member. */
     readonly registerLocal: (
       isHosted: (groupId: LanGroupId) => Effect.Effect<boolean>,
       route: LanGroupCommandRoute,
-      attachments?: LanGroupAttachmentSource,
+      attachments: LanGroupAttachmentSource,
+      asMember: LanGroupMemberRoute,
     ) => Effect.Effect<void>;
     /** Host line: commands for groups this machine joined, sent over their member link. */
     readonly registerRemote: (
@@ -56,6 +71,7 @@ interface Route {
 
 interface LocalRoute extends Route {
   readonly isHosted: (groupId: LanGroupId) => Effect.Effect<boolean>;
+  readonly asMember: LanGroupMemberRoute;
 }
 
 const notReady = new LanGroupError({
@@ -82,6 +98,17 @@ const make = Effect.gen(function* () {
     return yield* (yield* routeFor(groupId)).route(groupId, command);
   });
 
+  const sendAs = Effect.fn("LanGroupUplink.sendAs")(function* (
+    groupId: LanGroupId,
+    memberId: LanGroupMemberId,
+    requestId: string,
+    command: LanGroupCommand,
+  ) {
+    const hosted = yield* Ref.get(local);
+    if (hosted === null || !(yield* hosted.isHosted(groupId))) return yield* notReady;
+    return yield* hosted.asMember(groupId, memberId, requestId, command);
+  });
+
   const fetchAttachment = Effect.fn("LanGroupUplink.fetchAttachment")(function* (
     groupId: LanGroupId,
     attachmentId: LanGroupAttachmentId,
@@ -94,9 +121,10 @@ const make = Effect.gen(function* () {
   const registerLocal = Effect.fn("LanGroupUplink.registerLocal")(function* (
     isHosted: LocalRoute["isHosted"],
     route: LanGroupCommandRoute,
-    attachments?: LanGroupAttachmentSource,
+    attachments: LanGroupAttachmentSource,
+    asMember: LanGroupMemberRoute,
   ) {
-    yield* Ref.set(local, { isHosted, route, attachments });
+    yield* Ref.set(local, { isHosted, route, attachments, asMember });
   });
 
   const registerRemote = Effect.fn("LanGroupUplink.registerRemote")(function* (
@@ -106,7 +134,7 @@ const make = Effect.gen(function* () {
     yield* Ref.set(remote, { route, attachments });
   });
 
-  return LanGroupUplink.of({ send, fetchAttachment, registerLocal, registerRemote });
+  return LanGroupUplink.of({ send, sendAs, fetchAttachment, registerLocal, registerRemote });
 });
 
 export const layer = Layer.effect(LanGroupUplink, make);

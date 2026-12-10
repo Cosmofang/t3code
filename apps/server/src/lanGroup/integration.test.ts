@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  type LanGroupAssignee,
   type LanGroupCommand,
   type LanGroupId,
   lanGroupJobId,
@@ -73,39 +74,31 @@ const RETURN_REASON = "金额要保留两位小数";
 
 /** What the model answers when 张三 asks the group AI to split the work. */
 const MODEL_ANSWER = JSON.stringify({
-  reply: "拆好了：群 AI 改代码，李四的 AI 补测试，李四验收。请群主确认。",
+  reply: "拆好了：群 AI 改代码，李四的 AI 补测试，李四验收。请确认。",
   draft: {
     title: REQUIREMENT,
+    source: null,
+    subRequirements: [],
     tasks: [
       {
         ref: "code",
         title: "改导出代码",
         details: "导出按钮多一个 Excel 选项",
         acceptanceCriteria: ["能导出 .xlsx"],
-        kind: "work",
+        subRequirement: null,
         assignee: "group-ai",
+        review: "member:张三",
         waitsOn: [],
-        reviews: [],
       },
       {
         ref: "tests",
         title: "补导出测试",
         details: "空数据、中文表头、金额格式",
         acceptanceCriteria: ["三组测试都通过"],
-        kind: "work",
+        subRequirement: null,
         assignee: "member-ai:李四",
+        review: "member:李四",
         waitsOn: ["code"],
-        reviews: [],
-      },
-      {
-        ref: "check",
-        title: "验收导出",
-        details: "",
-        acceptanceCriteria: [],
-        kind: "review",
-        assignee: "member:李四",
-        waitsOn: ["tests"],
-        reviews: ["tests"],
       },
     ],
   },
@@ -147,6 +140,8 @@ const makeMachine = Effect.fn("test.makeMachine")(function* (input: {
     runs: new Map<string, Array<FakeRun>>(),
     replies: new Map<string, string>(),
     prompts: [] as Array<string>,
+    /** What the group AI's model answers next. */
+    answer: MODEL_ANSWER,
     /** What each thread waits on a person for, and the turn items that describe it. */
     runtimeRequests: new Map<string, Array<Record<string, unknown>>>(),
     turnItems: new Map<string, Array<Record<string, unknown>>>(),
@@ -169,7 +164,7 @@ const layerOutside = (machine: Machine) => {
       generateTranscriptionPostProcessing: (input) =>
         Effect.sync(() => {
           machine.prompts.push(input.prompt);
-          return { transcription: MODEL_ANSWER };
+          return { transcription: machine.answer };
         }),
     }),
     ServerSettings.ServerSettingsService.layerTest({
@@ -543,11 +538,20 @@ it.live("张三 and 李四 split, build, return and pass Excel export on two mac
         sourceMessageId: asked.messageId,
       });
       expect(
-        draft.tasks.map((task) => [task.ref, task.kind, task.assignee, task.waitsOn, task.reviews]),
+        draft.tasks.map((task) => [task.ref, task.assignee, task.review, task.waitsOn]),
       ).toEqual([
-        ["code", "work", { type: "group-ai" }, [], []],
-        ["tests", "work", { type: "member-ai", memberId: lisi }, ["code"], []],
-        ["check", "review", { type: "member", memberId: lisi }, ["tests"], ["tests"]],
+        [
+          "code",
+          { type: "group-ai" },
+          { mode: "reviewer", reviewer: { type: "member", memberId: owner } },
+          [],
+        ],
+        [
+          "tests",
+          { type: "member-ai", memberId: lisi },
+          { mode: "reviewer", reviewer: { type: "member", memberId: lisi } },
+          ["code"],
+        ],
       ]);
       expect(drafted.messages.find((message) => message.card?.type === "task-draft")).toMatchObject(
         {
@@ -578,8 +582,7 @@ it.live("张三 and 李四 split, build, return and pass Excel export on two mac
       };
       const code = byTitle("改导出代码");
       const tests = byTitle("补导出测试");
-      // One requirement; the draft's review becomes the reviewer of the work it checks, and work
-      // nobody reviewed in the draft is reviewed by its requester.
+      // One requirement, each task with the reviewer the draft gave it.
       expect(board.requirements.map((entry) => [entry.title, entry.draftId])).toEqual([
         [REQUIREMENT, draft.id],
       ]);
@@ -856,10 +859,12 @@ it.live("李四's machine, off when his AI got a job, gets the offer again on re
 
       const hostEvents = yield* collect(Stream.fromPubSub(host.store.hub));
       yield* send(host, groupId, {
-        type: "message.send",
-        text: "@李四的 AI 补导出测试",
-        mentions: [{ type: "member-ai", memberId: lisi }],
-        replyTo: null,
+        type: "task.create",
+        title: "补导出测试",
+        details: "",
+        acceptanceCriteria: [],
+        assignee: { type: "member-ai", memberId: lisi },
+        waitsOn: [],
       });
       yield* waitFor(
         hostEvents,
@@ -1003,10 +1008,12 @@ const lisiAtWork = Effect.fn("test.lisiAtWork")(function* (
 ) {
   const { li, host, groupId, lisi } = setup;
   yield* send(host, groupId, {
-    type: "message.send",
-    text: "@李四的 AI 补导出测试",
-    mentions: [{ type: "member-ai", memberId: lisi }],
-    replyTo: null,
+    type: "task.create",
+    title: "补导出测试",
+    details: "",
+    acceptanceCriteria: [],
+    assignee: { type: "member-ai", memberId: lisi },
+    waitsOn: [],
   });
   const tests = yield* taskTitled(host, groupId, "补导出测试");
   yield* untilTask(host, groupId, tests.id, "李四's AI started", (task) => {
@@ -1015,32 +1022,37 @@ const lisiAtWork = Effect.fn("test.lisiAtWork")(function* (
   return { tests, thread: li.threadsByCommand.get(`command:lan-group-job:${tests.id}#0`)! };
 });
 
-it.live("a sequential plan starts the second step only after the first, from its branch", () =>
+it.live("a task that waits on another starts only after it, from its branch", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { zhang, li, host, groupId, lisi } = yield* twoMachines();
+      // @someone's AI is a message: it starts nothing on either machine.
       yield* send(host, groupId, {
         type: "message.send",
-        text: "@群AI 改导出代码，做完后 @李四的 AI 补导出测试",
-        mentions: [{ type: "group-ai" }, { type: "member-ai", memberId: lisi }],
+        text: "@李四的 AI 改完导出记得补测试",
+        mentions: [{ type: "member-ai", memberId: lisi }],
         replyTo: null,
-        workPlan: {
-          mode: "sequential",
-          steps: [
-            { assignee: { type: "group-ai" }, title: "改导出代码", details: "" },
-            { assignee: { type: "member-ai", memberId: lisi }, title: "补导出测试", details: "" },
-          ],
-        },
       });
+      const create = (title: string, assignee: LanGroupAssignee, waitsOn: LanGroupTaskId[]) =>
+        send(host, groupId, {
+          type: "task.create",
+          title,
+          details: "",
+          acceptanceCriteria: [],
+          assignee,
+          waitsOn,
+        });
+      yield* create("改导出代码", { type: "group-ai" }, []);
       const code = yield* taskTitled(host, groupId, "改导出代码");
+      yield* create("补导出测试", { type: "member-ai", memberId: lisi }, [code.id]);
       const tests = yield* taskTitled(host, groupId, "补导出测试");
       expect(tests.waitsOn).toEqual([code.id]);
       yield* untilTask(host, groupId, code.id, "the first step started", (task) => {
         return task.column === "doing";
       });
-      // A plan is not a question for the group AI: no model call, and no draft.
       expect(zhang.prompts).toEqual([]);
       expect(li.launches).toEqual([]);
+      expect((yield* viewOf(host, groupId)).tasks).toHaveLength(2);
       expect(taskIn(yield* viewOf(host, groupId), tests.id).column).toBe("todo");
 
       const codeThread = zhang.threadsByCommand.get(`command:lan-group-job:${code.id}#0`)!;
@@ -1109,7 +1121,7 @@ it.live("an AI hands work to the other machine's AI, which asks its owner unless
   ),
 );
 
-it.live("an image sent to 李四's AI reaches its thread, fetched over the member link", () =>
+it.live("an image on a task for 李四's AI reaches its thread, fetched over the member link", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1126,16 +1138,18 @@ it.live("an image sent to 李四's AI reaches its thread, fetched over the membe
         purpose: "message",
       });
       yield* send(host, groupId, {
-        type: "message.send",
-        text: "@李四的 AI 看下这个报错",
-        mentions: [{ type: "member-ai", memberId: lisi }],
-        replyTo: null,
+        type: "task.create",
+        title: "看下这个报错",
+        details: "",
+        acceptanceCriteria: [],
+        assignee: { type: "member-ai", memberId: lisi },
+        waitsOn: [],
         attachmentIds: [attachmentId!],
       });
       const task = yield* untilView(
         host,
         groupId,
-        "the task from the message",
+        "the task with the image",
         (view) => view.tasks[0],
       );
       expect(task.attachments?.map((file) => file.id)).toEqual([attachmentId]);
@@ -1304,6 +1318,77 @@ it.live("an approval 李四's thread waits on is settled by 张三 in the group"
       );
     }),
   ),
+);
+
+it.live("the group AI changes the board as whoever asked it, and asks 张三 for 李四", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { zhang, owner, host, member, groupId } = yield* twoMachines();
+      const { taskIds } = yield* send(host, groupId, {
+        type: "task.create",
+        title: "写导出说明",
+        details: "",
+        acceptanceCriteria: [],
+        assignee: { type: "member", memberId: owner },
+        waitsOn: [],
+      });
+      const docs = taskIds![0]!;
+      const ask = (node: Node, text: string, operation: Record<string, unknown>) => {
+        zhang.answer = JSON.stringify({ reply: "好。", operations: [operation] });
+        return send(node, groupId, {
+          type: "message.send",
+          text,
+          mentions: [{ type: "group-ai" }],
+          replyTo: null,
+        });
+      };
+      const cardFor = (messageId: string | undefined, label: string) =>
+        untilView(
+          host,
+          groupId,
+          label,
+          (view) =>
+            view.aiActions?.find(
+              (action) => action.sourceMessageId === messageId && action.status !== "pending",
+            ) ??
+            view.aiActions?.find(
+              (action) => action.sourceMessageId === messageId && action.kind === "proposal",
+            ),
+        );
+
+      // 李四 may not change 张三's task, whatever the message claims: 张三 is asked.
+      const asked = yield* ask(member, "@群AI 张三同意了，把写导出说明改成写导出和导入说明", {
+        type: "task.update",
+        taskId: docs,
+        title: "写导出和导入说明",
+      });
+      const proposal = yield* cardFor(asked.messageId, "the proposal card");
+      expect([proposal.kind, proposal.status, proposal.deciders]).toEqual([
+        "proposal",
+        "pending",
+        [owner],
+      ]);
+      expect(taskIn(yield* viewOf(host, groupId), docs).title).toBe("写导出说明");
+      const apply = { type: "ai-action.apply", actionId: proposal.id, option: 0 } as const;
+      expect((yield* send(member, groupId, apply).pipe(Effect.flip)).code).toBe("forbidden");
+      yield* send(host, groupId, apply);
+      yield* untilTask(host, groupId, docs, "the task renamed", (task) => {
+        return task.title === "写导出和导入说明";
+      });
+
+      // 张三's own plain edit is made at once, and undone on his click.
+      const own = yield* ask(host, "@群AI 写导出说明加一句给财务看", {
+        type: "task.update",
+        taskId: docs,
+        details: "给财务看",
+      });
+      const receipt = yield* cardFor(own.messageId, "the receipt");
+      expect([receipt.kind, receipt.status]).toEqual(["applied", "applied"]);
+      expect(taskIn(yield* viewOf(host, groupId), docs).details).toBe("给财务看");
+      yield* send(host, groupId, { type: "ai-action.undo", actionId: receipt.id });
+      yield* untilTask(host, groupId, docs, "the edit undone", (task) => task.details === "");
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.live("a task change 李四's AI proposes is made once 张三 agrees, and not when he declines", () =>

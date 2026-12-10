@@ -4,7 +4,7 @@ import {
   type LanGroupAssignee,
   lanGroupAssigneeKey,
   type LanGroupBoardIndex,
-  type LanGroupDraftTask,
+  type LanGroupDraftContent,
   type LanGroupJobStage,
   type LanGroupMember,
   type LanGroupMemberId,
@@ -466,40 +466,49 @@ export function mergeLateProgress(
   };
 }
 
-/** Why a draft cannot go onto the board, or null when it can. */
+/**
+ * Why a draft does not hold together, or null when it does. `resolved`: it is about to go onto
+ * the board, so everyone who does or reviews something must be picked.
+ */
 export function draftProblem(
-  tasks: ReadonlyArray<LanGroupDraftTask>,
+  draft: Pick<LanGroupDraftContent, "subRequirements" | "tasks">,
   members: ReadonlyArray<LanGroupMember>,
+  { resolved }: { readonly resolved: boolean },
 ): string | null {
-  if (tasks.length === 0) return "The draft has no tasks.";
-  const byRef = new Map<string, LanGroupDraftTask>();
-  for (const task of tasks) {
-    if (byRef.has(task.ref)) return `Two tasks in the draft are both called "${task.ref}".`;
-    byRef.set(task.ref, task);
+  if (draft.tasks.length === 0) return "The draft has no tasks.";
+  const subs = new Set<string>();
+  for (const sub of draft.subRequirements) {
+    if (subs.has(sub.ref)) return `Two sub-requirements in the draft are both called "${sub.ref}".`;
+    subs.add(sub.ref);
   }
-  if (tasks.every((task) => task.kind === "review")) return "The draft has no work to do.";
-  for (const task of tasks) {
-    const problem = assigneeProblem(task.assignee, members);
-    if (problem !== null) return `"${task.title}": ${problem}`;
-    if (task.kind === "work" && task.reviews.length > 0) {
-      return `"${task.title}" checks other tasks, so it has to be a review.`;
-    }
-    if ([...task.waitsOn, ...task.reviews].some((ref) => !byRef.has(ref))) {
-      return `"${task.title}" names a task the draft does not have.`;
-    }
-    if (task.reviews.some((ref) => byRef.get(ref)?.kind !== "work")) {
-      return `The review "${task.title}" can only check work tasks.`;
+  const refs = new Set<string>();
+  for (const task of draft.tasks) {
+    if (refs.has(task.ref)) return `Two tasks in the draft are both called "${task.ref}".`;
+    refs.add(task.ref);
+  }
+  const person = (who: LanGroupAssignee | null, what: string) => {
+    if (who === null) return resolved ? what : null;
+    return assigneeProblem(who, members);
+  };
+  for (const sub of draft.subRequirements) {
+    const problem = person(sub.reviewer, `Pick who reviews "${sub.title}".`);
+    if (problem !== null) return problem;
+    if (sub.waitsOn.some((ref) => !subs.has(ref) || ref === sub.ref)) {
+      return `"${sub.title}" waits on a sub-requirement the draft does not have.`;
     }
   }
-  // One reviewer per task.
-  const reviewerOf = new Map<string, string>();
-  for (const task of tasks) {
-    for (const ref of task.reviews) {
-      const other = reviewerOf.get(ref);
-      if (other !== undefined && other !== task.ref) {
-        return `"${byRef.get(ref)?.title}" is checked by two reviews; give it one.`;
-      }
-      reviewerOf.set(ref, task.ref);
+  for (const task of draft.tasks) {
+    const doer = person(task.assignee, `Pick who does "${task.title}".`);
+    if (doer !== null) return doer;
+    if (task.review.mode === "reviewer") {
+      const reviewer = person(task.review.reviewer, `Pick who reviews "${task.title}".`);
+      if (reviewer !== null) return reviewer;
+    }
+    if (task.subRequirement !== null && !subs.has(task.subRequirement)) {
+      return `"${task.title}" sits in a sub-requirement the draft does not have.`;
+    }
+    if (task.waitsOn.some((ref) => !refs.has(ref))) {
+      return `"${task.title}" waits on a task the draft does not have.`;
     }
   }
   return null;
