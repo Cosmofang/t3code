@@ -1,16 +1,18 @@
 import type {
   LanGroupActor,
   LanGroupId,
+  LanGroupMember,
   LanGroupMessage,
   LanGroupMessageId,
   LanGroupSnapshot,
   LanGroupTaskId,
 } from "@t3tools/contracts";
-import { BotIcon, ReplyIcon, UserRoundIcon } from "lucide-react";
-import { T, useGT, useMessages } from "gt-react";
+import { BotIcon, CheckCheckIcon, ReplyIcon, UserRoundIcon } from "lucide-react";
+import { T, useGT, useLocale, useMessages } from "gt-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Button } from "../../components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { observeIntersection } from "../../lib/observeIntersection";
@@ -19,7 +21,7 @@ import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { LanGroupMessageCardView } from "../ai/LanGroupMessageCardView";
 import { sendLanGroupCommand } from "../client/hooks";
 import { mentionsMember, type LanGroupViewState } from "../client/reduce";
-import { readSeqToMark } from "./chatRead";
+import { messageReaders, readSeqToMark } from "./chatRead";
 import { LanGroupComposer } from "./LanGroupComposer";
 import { LanGroupMessageFiles } from "./LanGroupFiles";
 import { LanGroupMarkdown } from "./LanGroupMarkdown";
@@ -50,6 +52,47 @@ function ActorGlyph({ actor }: { readonly actor: LanGroupActor }) {
     <BotIcon aria-hidden className="size-3.5 text-primary" />
   ) : (
     <UserRoundIcon aria-hidden className="size-3.5" />
+  );
+}
+
+/** Under a message I sent: how many of the other people have read it, and who, on hover. */
+function ReadLine({ message, snapshot }: { message: LanGroupMessage; snapshot: LanGroupSnapshot }) {
+  const gt = useGT();
+  const locale = useLocale();
+  const { read, unread } = messageReaders(snapshot.members, snapshot.me, message.seq);
+  if (read.length + unread.length === 0) return null;
+  const names = (members: ReadonlyArray<LanGroupMember>) =>
+    new Intl.ListFormat(locale, { type: "conjunction", style: "narrow" }).format(
+      members.map((member) => member.name),
+    );
+  const who =
+    unread.length === 0
+      ? gt("Read by {readers}", { readers: names(read) })
+      : read.length === 0
+        ? gt("Not read by {unread}", { unread: names(unread) })
+        : gt("Read by {readers} · Not read by {unread}", {
+            readers: names(read),
+            unread: names(unread),
+          });
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            tabIndex={0}
+            aria-label={who}
+            className="flex items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          />
+        }
+      >
+        <CheckCheckIcon aria-hidden className="size-3.5" />
+        {gt("{count} read", {
+          count: read.length,
+          $context: "how many other people in a LAN group have read a message I sent",
+        })}
+      </TooltipTrigger>
+      <TooltipPopup side="top">{who}</TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -168,6 +211,7 @@ function ChatMessage({
         <LanGroupMessageFiles groupId={groupId} attachments={message.attachments} />
       ) : null}
       {card !== null ? <div className="w-full max-w-xl">{card}</div> : null}
+      {mine ? <ReadLine message={message} snapshot={snapshot} /> : null}
     </article>
   );
 }

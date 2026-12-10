@@ -130,7 +130,7 @@
 - 已接好的入口：侧边栏 `Sidebar.tsx` 在看板链接后渲染 `LanGroupSidebarSection`；路由 `/lan-group/$groupId`（`_chat.lan-group.$groupId.tsx`）、浏览器页 `/lan-group/join` 与 `/lan-group/app`、设置页 `/settings/personal-ai`；`routeTree.gen.ts` 已生成；浏览器页不建环境连接、不显示外壳。
 - @：只认从弹出名单里选中的对象（保留它的 id 和在文本里的位置，改动那段文字就作废），手打“@名字”不算，避免同名时 @ 错人。
 - 通知：被 @ 时完全遵守用户现有的系统通知（`notificationMode`）和应用内提示（`inAppNotificationsEnabled`）开关，正在看这个群时不提示；点开提示切到聊天并定位、高亮那条消息。两个开关都关时只有侧边栏标记。
-- 已读：只有窗口在前、最新消息在屏幕上、连接正常时才标记已读，失败的在重连后补发。
+- 已读：只有窗口在前、最新消息在屏幕上、连接正常时才标记已读，失败的在重连后补发。每个成员读到哪里（`readSeq`）随成员表进快照；有人读了新消息，群主不逐条转发，而是攒一小会儿（`READS_BROADCAST_DELAY`）合成一条 `reads.updated` 发给所有人，因为一条新消息会让在看的每个人都标记一次。我发的消息下显示其他人里几人已读，悬停看是谁。
 
 ## 10. 四条线的分工
 

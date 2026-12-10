@@ -258,6 +258,16 @@ const applyEvent = (
       return { ...next, drafts: upsertBy(next.drafts, event.draft) };
     case "read.updated":
       return { ...next, readSeq: Math.max(next.readSeq, event.readSeq) };
+    case "reads.updated": {
+      const moved = new Map(event.reads.map((read) => [read.memberId, read.readSeq]));
+      return {
+        ...next,
+        members: next.members.map((member) => {
+          const readSeq = moved.get(member.id);
+          return readSeq === undefined ? member : { ...member, readSeq };
+        }),
+      };
+    }
     case "job-request.upserted": {
       const same = (request: LanGroupJobRequest) =>
         request.jobId === event.request.jobId && request.requestId === event.request.requestId;

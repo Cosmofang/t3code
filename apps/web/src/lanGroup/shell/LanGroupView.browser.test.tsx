@@ -168,6 +168,20 @@ describe("LanGroupView", () => {
     await expect.element(screen.getByText("Replying to 李四")).toBeInTheDocument();
   });
 
+  it("shows under my own messages how many others have read them, and who on hover", async () => {
+    using _group = fakeGroup("zhangsan");
+    await using screen = await render(<Group />);
+    // 张三 wrote messages 1 and 3; 李四 has read up to 9, 小王 up to 2.
+    await expect.element(screen.getByText("2 read", { exact: true })).toBeVisible();
+    const partly = screen.getByText("1 read", { exact: true });
+    await expect.element(partly).toBeVisible();
+    expect(screen.getByText(/^\d+ read$/).elements()).toHaveLength(2);
+    await partly.hover();
+    await expect
+      .element(page.getByText("Read by 李四 · Not read by 小王", { exact: true }))
+      .toBeVisible();
+  });
+
   it("opens the chat at a message a notification asks for", async () => {
     using _group = fakeGroup("zhangsan");
     await using screen = await render(<Group />);

@@ -37,6 +37,7 @@ import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import * as NodeCrypto from "node:crypto";
 import type * as NodeHttp from "node:http";
@@ -64,7 +65,12 @@ import { LanGroupBus } from "../ports/LanGroupBus.ts";
 import { LanGroupClient } from "../ports/LanGroupClient.ts";
 import * as LanGroupUplink from "../ports/LanGroupUplink.ts";
 import { LanGroupPort, LanGroupPortOptions } from "./GroupPort.ts";
-import { EVENT_LOG_KEEP, LanGroupHostStore } from "./HostStore.ts";
+import {
+  EVENT_LOG_KEEP,
+  LanGroupHostStore,
+  layer as HostStoreLayer,
+  READS_BROADCAST_DELAY,
+} from "./HostStore.ts";
 import { layerBus, layerHost } from "./layer.ts";
 import { isLanAddress } from "./network.ts";
 import { ensureLanGroupHostSchema } from "./schema.ts";
@@ -936,6 +942,138 @@ it.live("a member renames itself and sets its job title, and everyone sees it at
       const owner = yield* host.bus.ownerMemberId(groupId);
       expect(yield* profileOf(owner)).toEqual({ name: "Zhang San", jobTitle: undefined });
     }),
+  ),
+);
+
+it.live("desktop and browser members see where the others have read up to", () =>
+  withNodes(({ host, member, groupId, invite, origin }) =>
+    Effect.gen(function* () {
+      yield* joinMember(member, invite);
+      const desktopId = (yield* memberCredential(member, groupId)).member_id;
+      const memberItems = yield* collect(member.client.subscribe({ groupId }));
+      yield* waitFor(
+        memberItems,
+        "member connected",
+        (item) => item.type === "connection" && item.state === "connected",
+      );
+      const browserJoin = yield* raw(`${origin}${LAN_GROUP_HOST_PREFIX}/join`, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: toJson({
+          inviteCode: parseLanGroupInviteUrl(invite)!.code,
+          name: "Xiao Wang",
+          client: "browser",
+          offersAi: false,
+        }),
+      });
+      const browserId = (fromJson(browserJoin.body) as { memberId: string }).memberId;
+      const cookie = (browserJoin.headers["set-cookie"]?.[0] ?? "").split(";", 1)[0]!;
+      const browserFrames = yield* openEvents(
+        `${origin.replace("https:", "wss:")}${LAN_GROUP_HOST_PREFIX}/events?after=0`,
+        { cookie, origin },
+      );
+      const { messageId } = yield* say(host, groupId, "who has read this?");
+      const seq = (yield* host.bus.getMessage(groupId, messageId!))!.seq;
+
+      yield* send(member, groupId, { type: "read.mark", seq });
+      const browserMark = yield* raw(`${origin}${LAN_GROUP_HOST_PREFIX}/command`, {
+        method: "POST",
+        headers: { cookie, origin, "content-type": "application/json" },
+        body: toJson({ requestId: "browser-read", command: { type: "read.mark", seq } }),
+      });
+      expect(browserMark.status).toBe(200);
+
+      const hasRead = (reads: ReadonlyArray<{ memberId: string; readSeq: number }>, id: string) =>
+        reads.some((read) => read.memberId === id && read.readSeq >= seq);
+      // The desktop member's own server passes on the browser member's position...
+      yield* waitFor(
+        memberItems,
+        "the browser member's read position",
+        (item) =>
+          item.type === "event" &&
+          item.envelope.event.type === "reads.updated" &&
+          hasRead(item.envelope.event.reads, browserId),
+      );
+      // ...and the browser hears the desktop member's.
+      yield* waitFor(browserFrames, "the desktop member's read position", (frame) => {
+        const envelope = fromJson(frame.data ?? "null") as {
+          event?: { type?: string; reads?: Array<{ memberId: string; readSeq: number }> };
+        } | null;
+        return (
+          envelope?.event?.type === "reads.updated" &&
+          hasRead(envelope.event.reads ?? [], desktopId)
+        );
+      });
+    }),
+  ),
+);
+
+it.effect("moved read positions go out together, in one event a short while later", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const store = yield* LanGroupHostStore;
+      const sql = yield* SqlClient.SqlClient;
+      const hub = yield* PubSub.subscribe(store.hub);
+      const nextReads = Effect.gen(function* () {
+        while (true) {
+          const { event } = yield* PubSub.take(hub);
+          if (event.type === "reads.updated") return event.reads;
+        }
+      });
+      const readsLogged = sql<{ n: number }>`
+        SELECT COUNT(*) AS n FROM lan_group_events WHERE event_json LIKE '%"reads.updated"%'
+      `.pipe(Effect.map((rows) => rows[0]?.n ?? 0));
+
+      const { groupId, ownerMemberId } = yield* store.createGroup({
+        name: "Export team",
+        ownerName: "Zhang San",
+      });
+      const code = yield* store.inviteCode(groupId);
+      const join = (name: string, client: "desktop" | "browser") =>
+        store
+          .joinByInvite(code, { name, client, offersAi: false })
+          .pipe(Effect.map((joined) => joined!.memberId));
+      const lisi = yield* join("Li Si", "desktop");
+      const xiaowang = yield* join("Xiao Wang", "browser");
+      const say = (text: string) =>
+        store.bus.postMessage(groupId, {
+          author: { type: "member", memberId: ownerMemberId },
+          text,
+        });
+      const first = yield* say("first");
+      // Two joins and two people reading, all within the window.
+      yield* store.markRead(groupId, lisi, first.seq);
+      yield* store.markRead(groupId, xiaowang, first.seq);
+      expect(yield* readsLogged).toBe(0);
+      yield* TestClock.adjust(READS_BROADCAST_DELAY);
+      expect(yield* nextReads).toEqual([
+        { memberId: lisi, readSeq: first.seq },
+        { memberId: xiaowang, readSeq: first.seq },
+      ]);
+      expect(yield* readsLogged).toBe(1);
+
+      // A mark that moves nothing adds no one.
+      const second = yield* say("second");
+      yield* store.markRead(groupId, lisi, first.seq);
+      yield* store.markRead(groupId, xiaowang, second.seq);
+      yield* TestClock.adjust(READS_BROADCAST_DELAY);
+      expect(yield* nextReads).toEqual([{ memberId: xiaowang, readSeq: second.seq }]);
+      expect(yield* readsLogged).toBe(2);
+      // Everyone's position is in the members a snapshot carries.
+      const view = yield* store.view(groupId, ownerMemberId);
+      expect(view.members.map((member) => [member.name, member.readSeq])).toEqual([
+        ["Zhang San", 0],
+        ["Li Si", first.seq],
+        ["Xiao Wang", second.seq],
+      ]);
+    }),
+  ).pipe(
+    Effect.provide(
+      HostStoreLayer.pipe(
+        Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, PlatformCrypto.layer)),
+      ),
+    ),
   ),
 );
 

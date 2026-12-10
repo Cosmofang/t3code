@@ -113,6 +113,8 @@ export const LanGroupMember = Schema.Struct({
   joinedAt: IsoDateTime,
   /** Absent until the member fills it in. */
   jobTitle: Schema.optional(LanGroupMemberProfileField),
+  /** The last message sequence this member has read; `reads.updated` moves it. */
+  readSeq: Schema.optional(NonNegativeInt),
   /** The member's own AI, when their T3 Code offers it to groups. Never for browser members. */
   ai: Schema.NullOr(Schema.Struct({ status: LanGroupAiStatus })),
 });
@@ -554,6 +556,11 @@ export const LanGroupEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("draft.upserted"), draft: LanGroupDraft }),
   /** Only to the member it is about. */
   Schema.Struct({ type: Schema.Literal("read.updated"), readSeq: NonNegativeInt }),
+  /** Members' read positions that moved, gathered into one event a short while apart. */
+  Schema.Struct({
+    type: Schema.Literal("reads.updated"),
+    reads: Schema.Array(Schema.Struct({ memberId: LanGroupMemberId, readSeq: NonNegativeInt })),
+  }),
   /** Only to the member whose machine runs that AI (the host itself for the group AI). */
   Schema.Struct({ type: Schema.Literal("job.offered"), job: LanGroupJob }),
   Schema.Struct({ type: Schema.Literal("job.withdrawn"), jobId: LanGroupJobId }),

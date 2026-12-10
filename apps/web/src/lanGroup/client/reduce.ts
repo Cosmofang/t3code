@@ -69,6 +69,14 @@ export function applyLanGroupStreamItem(
       return { ...state, snapshot: { ...next, drafts: upsertBy(next.drafts, event.draft) } };
     case "read.updated":
       return { ...state, snapshot: { ...next, readSeq: Math.max(next.readSeq, event.readSeq) } };
+    case "reads.updated": {
+      const moved = new Map(event.reads.map((read) => [read.memberId, read.readSeq]));
+      const members = next.members.map((member) => {
+        const readSeq = moved.get(member.id);
+        return readSeq === undefined ? member : { ...member, readSeq };
+      });
+      return { ...state, snapshot: { ...next, members } };
+    }
     case "you.removed":
       return { ...state, snapshot: next, removed: true };
     case "job-request.upserted": {

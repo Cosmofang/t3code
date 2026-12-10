@@ -1,4 +1,5 @@
 import type {
+  LanGroupMember,
   LanGroupMemberId,
   LanGroupMessage,
   LanGroupMessageId,
@@ -60,6 +61,35 @@ describe("applyLanGroupStreamItem", () => {
       envelope: { seq: 2, event: { type: "message.upserted", message: message(2, other, true) } },
     });
     expect(view.snapshot?.messages.map((m) => m.seq)).toEqual([1, 2]);
+    expect(view.snapshot?.lastSeq).toBe(2);
+  });
+
+  it("moves the read positions of the members a reads event names, and only theirs", () => {
+    const person = (id: LanGroupMemberId, readSeq: number): LanGroupMember => ({
+      id,
+      name: id,
+      role: "member",
+      client: "desktop",
+      online: true,
+      joinedAt: "2026-12-04T00:00:00.000Z",
+      readSeq,
+      ai: null,
+    });
+    let view = applyLanGroupStreamItem(EMPTY_LAN_GROUP_VIEW, {
+      type: "snapshot",
+      snapshot: snapshot({ members: [person(me, 1), person(other, 1)] }),
+    });
+    view = applyLanGroupStreamItem(view, {
+      type: "event",
+      envelope: {
+        seq: 2,
+        event: { type: "reads.updated", reads: [{ memberId: other, readSeq: 2 }] },
+      },
+    });
+    expect(view.snapshot?.members.map((member) => [member.id, member.readSeq])).toEqual([
+      [me, 1],
+      [other, 2],
+    ]);
     expect(view.snapshot?.lastSeq).toBe(2);
   });
 

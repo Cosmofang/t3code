@@ -1,3 +1,21 @@
+import type { LanGroupMember, LanGroupMemberId } from "@t3tools/contracts";
+
+/** The people other than me who have read the message at `seq`, and those who have not yet. */
+export function messageReaders(
+  members: ReadonlyArray<LanGroupMember>,
+  me: LanGroupMemberId,
+  seq: number,
+): {
+  readonly read: ReadonlyArray<LanGroupMember>;
+  readonly unread: ReadonlyArray<LanGroupMember>;
+} {
+  const others = members.filter((member) => member.id !== me);
+  return {
+    read: others.filter((member) => (member.readSeq ?? 0) >= seq),
+    unread: others.filter((member) => (member.readSeq ?? 0) < seq),
+  };
+}
+
 /**
  * How far to move my read position: to the newest message, but only once the person can see it
  * (window in front, chat scrolled to the bottom) and the group is reachable. A mark that failed

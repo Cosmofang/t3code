@@ -47,6 +47,7 @@ const members: LanGroupMember[] = [
     client: "desktop",
     online: true,
     joinedAt: at(0),
+    readSeq: 9,
     ai: null,
   },
   {
@@ -56,6 +57,7 @@ const members: LanGroupMember[] = [
     client: "desktop",
     online: true,
     joinedAt: at(1),
+    readSeq: 9,
     ai: { status: "working" },
   },
   {
@@ -65,6 +67,7 @@ const members: LanGroupMember[] = [
     client: "browser",
     online: false,
     joinedAt: at(2),
+    readSeq: 2,
     ai: null,
   },
 ];
@@ -392,6 +395,17 @@ export function createFakeLanGroupClient(
       case "read.updated":
         state = { ...state, readSeq: event.readSeq };
         break;
+      case "reads.updated": {
+        const moved = new Map(event.reads.map((read) => [read.memberId, read.readSeq]));
+        state = {
+          ...state,
+          members: state.members.map((m) => {
+            const readSeq = moved.get(m.id);
+            return readSeq === undefined ? m : { ...m, readSeq };
+          }),
+        };
+        break;
+      }
       case "group.updated":
         state = { ...state, group: event.group };
         break;
@@ -530,6 +544,7 @@ export function createFakeLanGroupClient(
       }
       case "read.mark":
         emit({ type: "read.updated", readSeq: command.seq });
+        emit({ type: "reads.updated", reads: [{ memberId: me, readSeq: command.seq }] });
         return {};
       case "draft.confirm":
       case "draft.discard": {

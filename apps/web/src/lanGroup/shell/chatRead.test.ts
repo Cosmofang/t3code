@@ -1,6 +1,33 @@
+import type { LanGroupMember, LanGroupMemberId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { readSeqToMark } from "./chatRead";
+import { messageReaders, readSeqToMark } from "./chatRead";
+
+const person = (id: string, name: string, readSeq?: number): LanGroupMember => ({
+  id: id as LanGroupMemberId,
+  name,
+  role: "member",
+  client: "desktop",
+  online: true,
+  joinedAt: "2026-12-04T01:00:00.000Z",
+  ai: null,
+  ...(readSeq === undefined ? {} : { readSeq }),
+});
+
+describe("messageReaders", () => {
+  it("counts the other people whose read position reaches the message, never me", () => {
+    const members = [
+      person("me", "张三", 2),
+      person("haiyan", "海燕", 9),
+      person("li", "小李", 7),
+      person("cosmo", "cosmo", 6),
+      person("new", "新人"),
+    ];
+    const readers = messageReaders(members, "me" as LanGroupMemberId, 7);
+    expect(readers.read.map((member) => member.name)).toEqual(["海燕", "小李"]);
+    expect(readers.unread.map((member) => member.name)).toEqual(["cosmo", "新人"]);
+  });
+});
 
 describe("readSeqToMark", () => {
   const seen = {
