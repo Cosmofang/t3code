@@ -245,3 +245,35 @@ export function messageSegments(
   }
   return segments;
 }
+
+/**
+ * A text node's `value`, which starts at `offset` in the message, split around the stored mention
+ * spans: highlighted where the sender placed each @ (and whom it names), whatever names say now.
+ */
+export function spanSegments(
+  value: string,
+  offset: number,
+  spans: ReadonlyArray<LanGroupMentionSpan>,
+): MessageSegment[] {
+  const segments: MessageSegment[] = [];
+  let position = 0;
+  for (const span of spans.toSorted((a, b) => a.start - b.start)) {
+    const start = span.start - offset;
+    const end = span.end - offset;
+    if (start < position || end > value.length) continue;
+    if (start > position) {
+      segments.push({ type: "text", start: position, text: value.slice(position, start) });
+    }
+    segments.push({
+      type: "mention",
+      start,
+      text: value.slice(start, end),
+      keys: [mentionKey(span.mention)],
+    });
+    position = end;
+  }
+  if (position < value.length) {
+    segments.push({ type: "text", start: position, text: value.slice(position) });
+  }
+  return segments;
+}

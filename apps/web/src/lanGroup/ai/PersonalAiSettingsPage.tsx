@@ -1,5 +1,6 @@
 import type {
   LanGroupAiRequest,
+  LanGroupId,
   LanGroupAiRequestStatus,
   LanGroupJobDecision,
   LanGroupPersonalAiSettings,
@@ -7,7 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { BotIcon, GitBranchIcon, UserIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { WorkspacePageContainer } from "../../components/WorkspacePageContainer";
@@ -26,6 +27,7 @@ import { toastManager } from "../../components/ui/toast";
 import { useProjects } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { getLanGroupClient, usePersonalAiState } from "../client/hooks";
+import { watchLanGroup } from "../shell/groupStreams";
 import {
   AiModelChoice,
   EffectiveNote,
@@ -36,16 +38,60 @@ import {
   createSettingsSaver,
   isAutoAccepted,
   knownGroups,
+  memberNameKey,
   splitRequests,
   withAutoAccept,
+  withCurrentNames,
 } from "./personalAi.logic";
+
+/** People's names now, from the groups' shared streams, for the groups the state names. */
+function useCurrentNames(state: LanGroupPersonalAiState | null): ReadonlyMap<string, string> {
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const groupIds = [
+    ...new Set([
+      ...(state?.requests.map((request) => request.job.groupId) ?? []),
+      ...(state?.knownMembers.map((entry) => entry.groupId) ?? []),
+      ...(state?.settings.autoAcceptFrom.map((entry) => entry.groupId) ?? []),
+    ]),
+  ].toSorted();
+  const groupKey = groupIds.join(" ");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the names in the groups' shared streams, which this page does not otherwise open
+  useEffect(() => {
+    const stops = groupKey
+      .split(" ")
+      .filter((groupId) => groupId !== "")
+      .map((groupId) =>
+        watchLanGroup(groupId as LanGroupId, {
+          onView: (view) => {
+            const members = view.snapshot?.members ?? [];
+            setNames((current) => {
+              const changed = members.filter(
+                (member) => current.get(memberNameKey(groupId, member.id)) !== member.name,
+              );
+              if (changed.length === 0) return current;
+              const next = new Map(current);
+              for (const member of changed)
+                next.set(memberNameKey(groupId, member.id), member.name);
+              return next;
+            });
+          },
+        }),
+      );
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, [groupKey]);
+  return names;
+}
 
 /**
  * AI line ④: 设置 → 个人 AI. Job requests waiting for my yes or no, the project my AI works in,
  * and whose requests start without asking.
  */
 export function PersonalAiSettingsPage() {
-  const state = usePersonalAiState();
+  const stored = usePersonalAiState();
+  const names = useCurrentNames(stored);
+  const state = stored === null ? null : withCurrentNames(stored, names);
   return (
     <div className="topbar-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto">
       <WorkspacePageContainer width="readable" className="gap-8">

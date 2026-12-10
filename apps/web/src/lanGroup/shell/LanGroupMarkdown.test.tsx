@@ -51,6 +51,22 @@ describe("LanGroupMarkdown", () => {
     expect(html).toContain("<code");
   });
 
+  it("keeps an earlier mention highlighted after the person is renamed, as it was written", () => {
+    const renamed = mentionCandidates([{ ...members[0]!, name: "张小三" }]);
+    const mention = { type: "member" as const, memberId: ZHANG };
+    const html = renderToStaticMarkup(
+      <LanGroupMarkdown
+        text="@张三 看一下"
+        mentions={[mention]}
+        mentionSpans={[{ mention, start: 0, end: 3 }]}
+        candidates={renamed}
+        myKey={mentionKey(mention)}
+      />,
+    );
+    expect(html).toMatch(/<span class="[^"]*bg-primary\/10[^"]*">@张三<\/span>/);
+    expect(html).not.toContain("张小三");
+  });
+
   it("finds the code and links an @ does not count in", () => {
     const text = "a `@x` b [@y](https://e.com) c";
     const ranges = inertRanges(text);

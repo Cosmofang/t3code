@@ -4,6 +4,7 @@ import type {
   LanGroupId,
   LanGroupPersonalAiGroupSettings,
   LanGroupPersonalAiSettings,
+  LanGroupPersonalAiState,
   ModelSelection,
   ProjectId,
 } from "@t3tools/contracts";
@@ -144,5 +145,35 @@ export function createSettingsSaver<S>(write: (settings: S) => Promise<unknown>)
         if (waiting === 0) latest = null;
       });
     return queue;
+  };
+}
+
+/** Where a member's current name is kept for `withCurrentNames`. */
+export const memberNameKey = (groupId: string, memberId: string) => `${groupId}:${memberId}`;
+
+/**
+ * The state with each person shown by their name in the group now (by `memberNameKey`), where
+ * known; a request keeps the name it was sent with otherwise.
+ */
+export function withCurrentNames(
+  state: LanGroupPersonalAiState,
+  names: ReadonlyMap<string, string>,
+): LanGroupPersonalAiState {
+  if (names.size === 0) return state;
+  const current = (groupId: string, memberId: string, stored: string) =>
+    names.get(memberNameKey(groupId, memberId)) ?? stored;
+  const named = (entry: LanGroupAutoAcceptEntry): LanGroupAutoAcceptEntry => ({
+    ...entry,
+    name: current(entry.groupId, entry.memberId, entry.name),
+  });
+  return {
+    ...state,
+    settings: { ...state.settings, autoAcceptFrom: state.settings.autoAcceptFrom.map(named) },
+    knownMembers: state.knownMembers.map(named),
+    requests: state.requests.map((request) => {
+      const { requestedBy, groupId } = request.job;
+      const name = current(groupId, requestedBy.memberId, requestedBy.name);
+      return { ...request, job: { ...request.job, requestedBy: { ...requestedBy, name } } };
+    }),
   };
 }

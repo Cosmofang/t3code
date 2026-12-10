@@ -17,6 +17,7 @@ import {
   knownGroups,
   splitRequests,
   withAutoAccept,
+  withCurrentNames,
   withGroupAiSettings,
 } from "./personalAi.logic";
 
@@ -144,4 +145,19 @@ it("takes a group's project and model from the group, then my defaults, then the
   const own = withGroupAiSettings(defaults, group, { projectId: theirs, modelSelection: opus });
   expect(effectiveAiProject(own, group)).toEqual({ projectId: theirs, source: "group" });
   expect(effectiveAiModel(own, group)).toEqual({ selection: opus, source: "group" });
+});
+
+it("shows the people behind requests by their current names, the stored one when unknown", () => {
+  const state = fakeState();
+  const group = state.requests[0]!.job.groupId;
+  const zhangsan = state.requests[0]!.job.requestedBy.memberId;
+  const xiaowang = state.settings.autoAcceptFrom[0]!.memberId;
+  const named = withCurrentNames(state, new Map([[`${group}:${zhangsan}`, "张老三"]]));
+  expect(named.requests[0]!.job.requestedBy).toEqual({ memberId: zhangsan, name: "张老三" });
+  expect(named.knownMembers.find((entry) => entry.memberId === zhangsan)?.name).toBe("张老三");
+  // Not in the names given: the stored name stays.
+  expect(named.settings.autoAcceptFrom.find((entry) => entry.memberId === xiaowang)?.name).toBe(
+    "小王",
+  );
+  expect(withCurrentNames(state, new Map())).toBe(state);
 });

@@ -86,7 +86,7 @@ export function LanGroupNewTaskDialog({
     if (choice.type === "member-ai") {
       return gt("{name}'s AI", { name, $context: "a group member's own AI" });
     }
-    // Real name and job title tell apart people who share a display name.
+    // The job title tells apart people who share a name.
     const profile = member === undefined ? "" : profileLine(member);
     return profile === "" ? name : `${name} (${profile})`;
   };

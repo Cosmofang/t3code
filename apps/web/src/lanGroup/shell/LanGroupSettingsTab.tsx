@@ -261,18 +261,28 @@ function InviteRows({ groupId, snapshot }: { groupId: LanGroupId; snapshot: LanG
 function MyProfileRows({ groupId, me }: { groupId: LanGroupId; me: LanGroupMember }) {
   const gt = useGT();
   // null: not edited, so the field follows what the host last sent. A draft the host now has
-  // goes back to null without waiting on the save, so the fields never jump back.
+  // goes back to null without waiting on the save, so the fields never jump back. A saved draft
+  // with spaces around it goes back once the host has its trimmed value, so a later save never
+  // undoes a rename made in another window.
   const [nameDraft, setName] = useState<string | null>(null);
   const [jobTitleDraft, setJobTitle] = useState<string | null>(null);
+  const [sent, setSent] = useState<{ name: string; jobTitle: string } | null>(null);
+  const savedJobTitle = me.jobTitle ?? "";
+  if (sent !== null && sent.name === me.name && sent.jobTitle === savedJobTitle) {
+    setSent(null);
+    if (nameDraft?.trim() === sent.name) setName(null);
+    if (jobTitleDraft?.trim() === sent.jobTitle) setJobTitle(null);
+  }
   if (nameDraft !== null && nameDraft === me.name) setName(null);
-  if (jobTitleDraft !== null && jobTitleDraft === (me.jobTitle ?? "")) setJobTitle(null);
+  if (jobTitleDraft !== null && jobTitleDraft === savedJobTitle) setJobTitle(null);
   const name = nameDraft ?? me.name;
-  const jobTitle = jobTitleDraft ?? me.jobTitle ?? "";
+  const jobTitle = jobTitleDraft ?? savedJobTitle;
   const [saving, setSaving] = useState(false);
   const { copyToClipboard, isCopied } = useCopyToClipboard();
-  const changed = name.trim() !== me.name || jobTitle.trim() !== (me.jobTitle ?? "");
+  const changed = name.trim() !== me.name || jobTitle.trim() !== savedJobTitle;
   const save = async () => {
     setSaving(true);
+    setSent({ name: name.trim(), jobTitle: jobTitle.trim() });
     try {
       await sendLanGroupCommand(groupId, {
         type: "profile.set",
@@ -280,6 +290,7 @@ function MyProfileRows({ groupId, me }: { groupId: LanGroupId; me: LanGroupMembe
         jobTitle: jobTitle.trim() || null,
       });
     } catch (error) {
+      setSent(null);
       toastLanGroupFailure(gt("Could not save your profile"), error);
     } finally {
       setSaving(false);

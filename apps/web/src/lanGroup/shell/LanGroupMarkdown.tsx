@@ -1,9 +1,9 @@
-import type { LanGroupMention } from "@t3tools/contracts";
+import type { LanGroupMention, LanGroupMentionSpan } from "@t3tools/contracts";
 import type { Element, ElementContent, Root, RootContent } from "hast";
 import type { ComponentProps } from "react";
 
 import { createMarkdownRenderer } from "../../components/chat/markdownRenderer";
-import { messageSegments, type MentionCandidate } from "./mentions";
+import { messageSegments, spanSegments, type MentionCandidate } from "./mentions";
 
 // Only web and mail links; a group message never points into this machine or runs anything.
 const SAFE_URL = /^(?:https?:|mailto:)/i;
@@ -78,10 +78,21 @@ export function inertRanges(text: string): ReadonlyArray<readonly [number, numbe
 /** The tree with each mention in its plain text drawn as a chip; `mine` ones stand out. */
 function withMentionChips(
   root: Root,
-  chip: (text: string) => ReadonlyArray<ElementContent> | null,
+  chip: (text: string, offset: number) => ReadonlyArray<ElementContent> | null,
+  source: string | null,
 ): Root {
+  // Text nodes come in order; each found in the message after the one before gives its offset
+  // there (-1 when not looked for), so stored mention spans line up with it.
+  let cursor = 0;
+  const offsetOf = (value: string) => {
+    const offset = source === null ? -1 : source.indexOf(value, cursor);
+    if (offset !== -1) cursor = offset + value.length;
+    return offset;
+  };
   const visit = <T extends RootContent | ElementContent>(node: T): T | ReadonlyArray<T> => {
-    if (node.type === "text") return (chip(node.value) as ReadonlyArray<T> | null) ?? node;
+    if (node.type === "text") {
+      return (chip(node.value, offsetOf(node.value)) as ReadonlyArray<T> | null) ?? node;
+    }
     if (node.type !== "element" || INERT.has(node.tagName)) return node;
     return { ...node, children: node.children.flatMap((child) => visit(child)) };
   };
@@ -95,37 +106,47 @@ function withMentionChips(
 export function LanGroupMarkdown({
   text,
   mentions,
+  mentionSpans = [],
   candidates,
   myKey,
 }: {
   readonly text: string;
   readonly mentions: ReadonlyArray<LanGroupMention>;
+  /** Where the sender placed each @; found by name only for messages without them. */
+  readonly mentionSpans?: ReadonlyArray<LanGroupMentionSpan>;
   readonly candidates: ReadonlyArray<MentionCandidate>;
   /** The mention key that names the reader. */
   readonly myKey: string;
 }) {
-  const tree = withMentionChips(renderer.parse(text).tree, (value) => {
-    const segments = messageSegments(value, mentions, candidates);
-    if (!segments.some((segment) => segment.type === "mention")) return null;
-    return segments.map((segment): ElementContent =>
-      segment.type === "text"
-        ? { type: "text", value: segment.text }
-        : {
-            type: "element",
-            tagName: "span",
-            properties: {
-              className: [
-                "rounded-sm",
-                "px-0.5",
-                "font-medium",
-                "text-primary",
-                ...(segment.keys.includes(myKey) ? ["bg-primary/10"] : []),
-              ],
+  const tree = withMentionChips(
+    renderer.parse(text).tree,
+    (value, offset) => {
+      const segments =
+        offset !== -1
+          ? spanSegments(value, offset, mentionSpans)
+          : messageSegments(value, mentions, candidates);
+      if (!segments.some((segment) => segment.type === "mention")) return null;
+      return segments.map((segment): ElementContent =>
+        segment.type === "text"
+          ? { type: "text", value: segment.text }
+          : {
+              type: "element",
+              tagName: "span",
+              properties: {
+                className: [
+                  "rounded-sm",
+                  "px-0.5",
+                  "font-medium",
+                  "text-primary",
+                  ...(segment.keys.includes(myKey) ? ["bg-primary/10"] : []),
+                ],
+              },
+              children: [{ type: "text", value: segment.text }],
             },
-            children: [{ type: "text", value: segment.text }],
-          },
-    );
-  });
+      );
+    },
+    mentionSpans.length > 0 ? text : null,
+  );
   return (
     <div className="chat-markdown min-w-0 [overflow-wrap:anywhere] [word-break:break-word]">
       {renderer.element({ tree })}
