@@ -145,7 +145,7 @@ export function LanGroupDocLinks({
           ))}
         </ul>
       ) : null}
-      {adding ? (
+      {editable && adding ? (
         <form className="flex flex-col gap-1.5" onSubmit={add}>
           <Input
             size="sm"

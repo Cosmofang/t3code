@@ -14097,5 +14097,11 @@
   "ce930d64640f4a33": "Keep it",
   "d3530bbebbe0493e": "Pass {count}",
   "a1109aaa3f26b191": "Submit: {pass} pass, {back} sent back",
-  "16252e66e69e209f": "Waiting for {name}'s review"
+  "16252e66e69e209f": "Waiting for {name}'s review",
+  "4d2bea398af3e982": "Restores with its parent requirement",
+  "8da9ac24ce41e2f4": "Choose another reviewer. The assignee cannot review their own work.",
+  "1fcf1725c789c245": "Retry adding documents",
+  "59852b2df81cc3d4": "Waiting for {name} to deliver",
+  "2201d9a0f46c436d": "The review scope changed. Please review it again.",
+  "5a0884a043680466": "You worked on an item in this review. Another reviewer must submit it."
 }

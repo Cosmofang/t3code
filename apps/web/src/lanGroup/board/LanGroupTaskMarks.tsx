@@ -197,6 +197,7 @@ export function NextStepNote({
   const nameOf = (memberId: LanGroupMemberId | null) =>
     (memberId === null ? undefined : members.find((member) => member.id === memberId)?.name) ??
     gt("someone who left", { $context: "a group member no longer in the group" });
+  const assigneeName = useAssigneeName(members);
   let text: string | null;
   switch (step.kind) {
     case "done":
@@ -230,6 +231,9 @@ export function NextStepNote({
         step.reviewer === me
           ? gt("Waiting for your review")
           : gt("Waiting for {name} to review it", { name: nameOf(step.reviewer) });
+      break;
+    case "delivery":
+      text = gt("Waiting for {name} to deliver", { name: assigneeName(step.assignee) });
       break;
     case "ai-review":
       text = gt("Waiting for the AI's review");

@@ -310,13 +310,15 @@ describe("group board view", () => {
       title: "Sub",
     });
     const me = { type: "member", memberId: LISI } as const;
-    expect(defaultTaskReview(sub, { type: "group-ai" }, LISI)).toEqual({ mode: "with-parent" });
-    expect(defaultTaskReview(null, { type: "group-ai" }, LISI)).toEqual({
-      mode: "reviewer",
-      reviewer: me,
+    expect(defaultTaskReview(sub, { type: "group-ai" }, LISI, ZHANGSAN)).toEqual({
+      mode: "with-parent",
     });
-    expect(defaultTaskReview(requirements[0]!, me, LISI)).toEqual({ mode: "with-parent" });
-    expect(defaultTaskReview(null, me, LISI)).toEqual({ mode: "none" });
+    expect(defaultTaskReview(null, { type: "group-ai" }, LISI, ZHANGSAN)).toEqual({ mode: "none" });
+    expect(defaultTaskReview(requirements[0]!, me, LISI, ZHANGSAN)).toEqual({
+      mode: "reviewer",
+      reviewer: { type: "member", memberId: ZHANGSAN },
+    });
+    expect(defaultTaskReview(null, me, LISI, ZHANGSAN)).toEqual({ mode: "none" });
   });
 
   it("lists archived requirements, and archived tasks whose requirement is still on the board", () => {
@@ -391,7 +393,7 @@ describe("group board view", () => {
     });
     let byId = indexTasks([code, notes], [sub]);
     expect(myTaskAction(code, LISI, byId)).toBeNull();
-    expect(nextStep(code, byId, ZHANGSAN)).toEqual({ kind: "review", reviewer: LISI });
+    expect(nextStep(code, byId, ZHANGSAN)).toEqual({ kind: "delivery", assignee: notes.assignee });
     expect(wholeReview(sub, byId).open).toBe(false);
     expect(myReviews(byId, LISI)).toEqual([]);
     const delivered = { ...notes, column: "review" as const };
@@ -440,7 +442,7 @@ describe("group board view", () => {
     };
     const board = board03.map((entry) => (entry.id === T4 ? aiReview : entry));
     const byId = indexTasks(board);
-    expect(settlesReviewInStead(aiReview, XIAOWANG, ZHANGSAN, byId, members)).toBe(true);
+    expect(settlesReviewInStead(aiReview, XIAOWANG, ZHANGSAN, byId, members)).toBe(false);
     expect(settlesReviewInStead(aiReview, ZHANGSAN, ZHANGSAN, byId, members)).toBe(true);
     expect(settlesReviewInStead(aiReview, LISI, ZHANGSAN, byId, members)).toBe(false);
     const lisiReview = board03[3]!;
@@ -739,6 +741,62 @@ describe("group board view", () => {
       { kind: "draft", draftId: "draft-1", title: "CSV samples" },
     ]);
     expect(recentTasks(snapshot.tasks, 2).map((entry) => entry.id)).toEqual([mine.id, T1]);
+  });
+
+  it("resolves a review job to the requirement and uses its review round and AI", () => {
+    const req = requirement({
+      id: REQ,
+      title: "Release",
+      reviewRound: 4,
+      reviewer: { type: "member-ai", memberId: LISI },
+    });
+    const entry = {
+      ...board03[0]!,
+      column: "review" as const,
+      review: { mode: "with-parent" as const },
+    };
+    const snapshot = {
+      group: { id: "group-export", ownerMemberId: ZHANGSAN },
+      me: LISI,
+      members,
+      tasks: [entry],
+      requirements: [req],
+      drafts: [],
+    } as unknown as LanGroupSnapshot;
+    const request = {
+      job: { groupId: "group-export", taskId: "review:req-excel", round: 4 },
+    } as unknown as LanGroupAiRequest;
+    expect(todoItems(snapshot, [request])).toContainEqual({
+      kind: "approve",
+      taskId: "review:req-excel",
+      title: "Release",
+      selection: { type: "review", requirementId: REQ },
+    });
+    expect(myReviews(indexSnapshot(snapshot), LISI, ZHANGSAN, [request])).toMatchObject([
+      { type: "requirement", requirementId: REQ },
+    ]);
+  });
+
+  it("blocks a substitute reviewer from settling their own delivery", () => {
+    const req = requirement({ id: REQ, title: "Release", reviewer: { type: "group-ai" } });
+    const own = { ...board03[0]!, assignee: { type: "member" as const, memberId: ZHANGSAN } };
+    expect(canSettleWholeReview(req, ZHANGSAN, ZHANGSAN, members, [own])).toBe(false);
+  });
+
+  it("groups requirement tasks once when building cards and their plan", () => {
+    const index = indexTasks(board02.map((task) => ({ ...task, waitsOn: [], column: "done" })));
+    let scans = 0;
+    const values = index.tasks.values.bind(index.tasks);
+    Object.defineProperty(index.tasks, "values", {
+      value: () => {
+        scans++;
+        return values();
+      },
+    });
+    const cards = boardCards(index);
+    cardRows(cards[0]!, index);
+    planRows(requirements[0]!, index);
+    expect(scans).toBe(0);
   });
 
   it("lists AI requests and task changes I am asked to settle", () => {

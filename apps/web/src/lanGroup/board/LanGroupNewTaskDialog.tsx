@@ -1,4 +1,6 @@
 import {
+  LanGroupDocLink,
+  LAN_GROUP_DOC_LINKS_MAX,
   type LanGroupAssignee,
   type LanGroupId,
   type LanGroupRequirementId,
@@ -8,9 +10,10 @@ import {
   type LanGroupTaskId,
   type LanGroupTaskReview,
 } from "@t3tools/contracts";
+import { Schema } from "effect";
 import { T, useGT } from "gt-react";
 import { FileTextIcon, PlusIcon, XIcon } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 
 import { Button } from "../../components/ui/button";
 import {
@@ -38,10 +41,11 @@ import {
   assigneeKey,
   defaultTaskReview,
   indexTasks,
-  isDocUrl,
   reviewKey,
 } from "./lanGroupBoard.logic";
 
+const validDocTitle = Schema.is(LanGroupDocLink.fields.title);
+const validDocUrl = Schema.is(LanGroupDocLink.fields.url);
 const STANDALONE = "standalone";
 
 /**
@@ -72,6 +76,7 @@ export function LanGroupNewTaskDialog({
 }) {
   const gt = useGT();
   const formId = useId();
+  const nextLinkId = useRef(0);
   const original = editing?.task;
   const byId = indexTasks(snapshot);
   const choices = assigneeChoices(snapshot.members);
@@ -106,14 +111,26 @@ export function LanGroupNewTaskDialog({
     chosenReview !== null &&
     reviewChoices.some((choice) => reviewKey(choice) === reviewKey(chosenReview))
       ? chosenReview
-      : defaultTaskReview(parent ?? null, assignee, snapshot.me);
-  const [links, setLinks] = useState<ReadonlyArray<{ title: string; url: string }>>([]);
+      : defaultTaskReview(parent ?? null, assignee, snapshot.me, snapshot.group.ownerMemberId);
+  const [links, setLinks] = useState<ReadonlyArray<{ id: number; title: string; url: string }>>([]);
   const [linkTitle, setLinkTitle] = useState("");
   const [linkUrl, setLinkUrl] = useState("");
-  const linkReady = linkTitle.trim() !== "" && isDocUrl(linkUrl.trim());
+  const linkReady =
+    links.length < LAN_GROUP_DOC_LINKS_MAX &&
+    validDocTitle(linkTitle.trim()) &&
+    validDocUrl(linkUrl.trim());
+  const [createdId, setCreatedId] = useState<LanGroupTaskId | null>(null);
+  const reviewer =
+    review.mode === "with-parent"
+      ? parent?.reviewer
+      : review.mode === "reviewer"
+        ? review.reviewer
+        : null;
+  const selfReview =
+    original === undefined && reviewer != null && assigneeKey(reviewer) === assigneeKey(assignee);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ready = title.trim() !== "" && !submitting;
+  const ready = title.trim() !== "" && !submitting && !selfReview;
 
   const someone = gt("someone who left", { $context: "a group member no longer in the group" });
   const label = (choice: LanGroupAssignee) => {
@@ -167,18 +184,22 @@ export function LanGroupNewTaskDialog({
         onClose();
         return;
       }
-      const result = await sendLanGroupCommand(groupId, {
-        type: "task.create",
-        title: title.trim(),
-        details: details.trim(),
-        acceptanceCriteria,
-        assignee,
-        waitsOn: after === undefined ? [] : [after.id],
-        requirementId: parent?.id ?? null,
-        review,
-      });
-      const created = result.taskIds?.[0];
-      if (created !== undefined) {
+      let created = createdId;
+      if (created === null) {
+        const result = await sendLanGroupCommand(groupId, {
+          type: "task.create",
+          title: title.trim(),
+          details: details.trim(),
+          acceptanceCriteria,
+          assignee,
+          waitsOn: after === undefined ? [] : [after.id],
+          requirementId: parent?.id ?? null,
+          review,
+        });
+        created = result.taskIds?.[0] ?? null;
+        setCreatedId(created);
+      }
+      if (created !== null) {
         for (const link of links) {
           await sendLanGroupCommand(groupId, {
             type: "docLink.add",
@@ -186,10 +207,11 @@ export function LanGroupNewTaskDialog({
             title: link.title,
             url: link.url,
           });
+          setLinks((pending) => pending.filter((entry) => entry !== link));
         }
       }
       onClose();
-      if (created !== undefined) onCreated?.(created);
+      if (created !== null) onCreated?.(created);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
       setSubmitting(false);
@@ -224,162 +246,181 @@ export function LanGroupNewTaskDialog({
         </DialogHeader>
         <DialogPanel scrollFade={false}>
           <form className="flex flex-col gap-4" id={formId} onSubmit={submit}>
-            <label className="flex flex-col gap-1.5 text-sm font-medium">
-              {gt("Title")}
-              <Input autoFocus value={title} onChange={(event) => setTitle(event.target.value)} />
-            </label>
-            <label className="flex flex-col gap-1.5 text-sm font-medium">
-              {gt("Details")}
-              <Textarea
-                rows={3}
-                value={details}
-                onChange={(event) => setDetails(event.target.value)}
-              />
-            </label>
-            <label className="flex flex-col gap-1.5 text-sm font-medium">
-              {gt("Done when")}
-              <Textarea
-                rows={2}
-                value={criteria}
-                placeholder={gt("One per line")}
-                onChange={(event) => setCriteria(event.target.value)}
-              />
-            </label>
-            {original === undefined ? (
-              <div className="flex flex-col gap-1.5 text-sm font-medium">
-                {gt("Under", { $context: "the requirement a new group task sits under" })}
-                <Select
-                  value={place}
-                  onValueChange={(key) => {
-                    if (key === null) return;
-                    setPlace(key);
-                    const next = places.find((entry) => entry.id === key);
-                    if (next?.defaultAssignee != null) setAssignee(next.defaultAssignee);
-                  }}
-                >
-                  <SelectTrigger aria-label={gt("The requirement the task goes under")}>
-                    <SelectValue>{placeLabel(place)}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value={STANDALONE}>{placeLabel(STANDALONE)}</SelectItem>
-                    {places.map((entry) => (
-                      <SelectItem key={entry.id} value={entry.id}>
-                        {placeLabel(entry.id)}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
-            ) : null}
-            <div className="flex flex-col gap-1.5 text-sm font-medium">
-              {gt("For", { $context: "who a new group task goes to" })}
-              <Select
-                value={assigneeKey(assignee)}
-                disabled={editing?.assigneeFixed === true}
-                onValueChange={(key) => {
-                  const chosen = choices.find((choice) => assigneeKey(choice) === key);
-                  if (chosen !== undefined) setAssignee(chosen);
-                }}
-              >
-                <SelectTrigger aria-label={gt("Who the task is for")}>
-                  <SelectValue>{label(assignee)}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  {choices.map((choice) => (
-                    <SelectItem key={assigneeKey(choice)} value={assigneeKey(choice)}>
-                      {label(choice)}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-              {editing?.assigneeFixed === true ? (
-                <span className="text-xs font-normal text-muted-foreground">
-                  {gt("Who it is for can only change before it starts.")}
-                </span>
-              ) : null}
-            </div>
-            {original === undefined ? (
-              <div className="flex flex-col gap-1.5 text-sm font-medium">
-                {gt("Accepted by", { $context: "who checks a group task's work once it is done" })}
-                <Select
-                  value={reviewKey(review)}
-                  onValueChange={(key) =>
-                    setReview(reviewChoices.find((choice) => reviewKey(choice) === key) ?? null)
-                  }
-                >
-                  <SelectTrigger aria-label={gt("Who accepts the work")}>
-                    <SelectValue>{reviewLabel(review)}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {reviewChoices.map((choice) => (
-                      <SelectItem key={reviewKey(choice)} value={reviewKey(choice)}>
-                        {reviewLabel(choice)}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-                <span className="text-xs font-normal text-muted-foreground">
-                  {gt(
-                    "The work counts as done once they pass it. An AI reviews it and passes it or sends it back with a reason.",
-                  )}
-                </span>
-              </div>
-            ) : null}
-            {original === undefined ? (
-              <div className="flex flex-col gap-1.5 text-sm font-medium">
-                {gt("Documents", {
-                  $context: "links to documents a group requirement or task uses",
-                })}
-                {links.map((link, index) => (
-                  <span
-                    key={link.url}
-                    className="flex min-w-0 items-center gap-1.5 text-xs font-normal"
-                  >
-                    <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-info-foreground" />
-                    <span className="min-w-0 flex-1 truncate">{link.title}</span>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={gt("Remove the link “{title}”", { title: link.title })}
-                      onClick={() => setLinks(links.filter((_, at) => at !== index))}
-                    >
-                      <XIcon />
-                    </Button>
-                  </span>
-                ))}
-                <div className="flex items-center gap-1.5">
-                  <Input
-                    size="sm"
-                    value={linkTitle}
-                    aria-label={gt("Document title")}
-                    placeholder={gt("Title", { $context: "a document link's title" })}
-                    onChange={(event) => setLinkTitle(event.target.value)}
-                  />
-                  <Input
-                    size="sm"
-                    value={linkUrl}
-                    aria-label={gt("Document link")}
-                    placeholder="https://"
-                    onChange={(event) => setLinkUrl(event.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="outline"
-                    disabled={!linkReady}
-                    aria-label={gt("Add link", { $context: "adds a document link" })}
-                    onClick={() => {
-                      setLinks([...links, { title: linkTitle.trim(), url: linkUrl.trim() }]);
-                      setLinkTitle("");
-                      setLinkUrl("");
+            <fieldset className="contents" disabled={submitting || createdId !== null}>
+              <label className="flex flex-col gap-1.5 text-sm font-medium">
+                {gt("Title")}
+                <Input autoFocus value={title} onChange={(event) => setTitle(event.target.value)} />
+              </label>
+              <label className="flex flex-col gap-1.5 text-sm font-medium">
+                {gt("Details")}
+                <Textarea
+                  rows={3}
+                  value={details}
+                  onChange={(event) => setDetails(event.target.value)}
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-sm font-medium">
+                {gt("Done when")}
+                <Textarea
+                  rows={2}
+                  value={criteria}
+                  placeholder={gt("One per line")}
+                  onChange={(event) => setCriteria(event.target.value)}
+                />
+              </label>
+              {original === undefined ? (
+                <div className="flex flex-col gap-1.5 text-sm font-medium">
+                  {gt("Under", { $context: "the requirement a new group task sits under" })}
+                  <Select
+                    value={place}
+                    onValueChange={(key) => {
+                      if (key === null) return;
+                      setPlace(key);
+                      const next = places.find((entry) => entry.id === key);
+                      if (next?.defaultAssignee != null) setAssignee(next.defaultAssignee);
                     }}
                   >
-                    <PlusIcon />
-                  </Button>
+                    <SelectTrigger aria-label={gt("The requirement the task goes under")}>
+                      <SelectValue>{placeLabel(place)}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value={STANDALONE}>{placeLabel(STANDALONE)}</SelectItem>
+                      {places.map((entry) => (
+                        <SelectItem key={entry.id} value={entry.id}>
+                          {placeLabel(entry.id)}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
                 </div>
+              ) : null}
+              <div className="flex flex-col gap-1.5 text-sm font-medium">
+                {gt("For", { $context: "who a new group task goes to" })}
+                <Select
+                  value={assigneeKey(assignee)}
+                  disabled={editing?.assigneeFixed === true}
+                  onValueChange={(key) => {
+                    const chosen = choices.find((choice) => assigneeKey(choice) === key);
+                    if (chosen !== undefined) setAssignee(chosen);
+                  }}
+                >
+                  <SelectTrigger aria-label={gt("Who the task is for")}>
+                    <SelectValue>{label(assignee)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {choices.map((choice) => (
+                      <SelectItem key={assigneeKey(choice)} value={assigneeKey(choice)}>
+                        {label(choice)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                {editing?.assigneeFixed === true ? (
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {gt("Who it is for can only change before it starts.")}
+                  </span>
+                ) : null}
               </div>
-            ) : null}
+              {original === undefined ? (
+                <div className="flex flex-col gap-1.5 text-sm font-medium">
+                  {gt("Accepted by", {
+                    $context: "who checks a group task's work once it is done",
+                  })}
+                  <Select
+                    value={reviewKey(review)}
+                    onValueChange={(key) =>
+                      setReview(reviewChoices.find((choice) => reviewKey(choice) === key) ?? null)
+                    }
+                  >
+                    <SelectTrigger aria-label={gt("Who accepts the work")}>
+                      <SelectValue>{reviewLabel(review)}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {reviewChoices.map((choice) => (
+                        <SelectItem key={reviewKey(choice)} value={reviewKey(choice)}>
+                          {reviewLabel(choice)}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                  {selfReview ? (
+                    <p role="alert">
+                      {gt("Choose another reviewer. The assignee cannot review their own work.")}
+                    </p>
+                  ) : null}
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {gt(
+                      "The work counts as done once they pass it. An AI reviews it and passes it or sends it back with a reason.",
+                    )}
+                  </span>
+                </div>
+              ) : null}
+              {original === undefined ? (
+                <div className="flex flex-col gap-1.5 text-sm font-medium">
+                  {gt("Documents", {
+                    $context: "links to documents a group requirement or task uses",
+                  })}
+                  {links.map((link, index) => (
+                    <span
+                      key={link.id}
+                      className="flex min-w-0 items-center gap-1.5 text-xs font-normal"
+                    >
+                      <FileTextIcon
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-info-foreground"
+                      />
+                      <span className="min-w-0 flex-1 truncate">{link.title}</span>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={gt("Remove the link “{title}”", { title: link.title })}
+                        onClick={() => setLinks(links.filter((_, at) => at !== index))}
+                      >
+                        <XIcon />
+                      </Button>
+                    </span>
+                  ))}
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      size="sm"
+                      value={linkTitle}
+                      aria-label={gt("Document title")}
+                      placeholder={gt("Title", { $context: "a document link's title" })}
+                      onChange={(event) => setLinkTitle(event.target.value)}
+                    />
+                    <Input
+                      size="sm"
+                      value={linkUrl}
+                      aria-label={gt("Document link")}
+                      placeholder="https://"
+                      onChange={(event) => setLinkUrl(event.target.value)}
+                    />
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="outline"
+                      disabled={!linkReady}
+                      aria-label={gt("Add link", { $context: "adds a document link" })}
+                      onClick={() => {
+                        setLinks([
+                          ...links,
+                          {
+                            id: nextLinkId.current++,
+                            title: linkTitle.trim(),
+                            url: linkUrl.trim(),
+                          },
+                        ]);
+                        setLinkTitle("");
+                        setLinkUrl("");
+                      }}
+                    >
+                      <PlusIcon />
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </fieldset>
             {error !== null ? (
               <p role="alert" className="text-sm text-destructive-foreground">
                 {error}
@@ -394,8 +435,10 @@ export function LanGroupNewTaskDialog({
           <Button type="submit" form={formId} disabled={!ready}>
             {original !== undefined ? (
               <T context="button, saves changes to a group task">Save</T>
-            ) : (
+            ) : createdId === null ? (
               <T context="button, puts a new task on the group board">Add task</T>
+            ) : (
+              gt("Retry adding documents")
             )}
           </Button>
         </DialogFooter>

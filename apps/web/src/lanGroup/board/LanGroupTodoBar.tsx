@@ -30,7 +30,12 @@ export function LanGroupTodoBar({
   readonly onOpen: (selection: LanGroupBoardSelection) => void;
 }) {
   const gt = useGT();
-  const items = todoItems(snapshot, usePendingAiRequests());
+  const { group, tasks, members, requirements, me, jobRequests, taskChanges, drafts } = snapshot;
+  const pending = usePendingAiRequests();
+  const items = todoItems(
+    { group, tasks, members, requirements, me, jobRequests, taskChanges, drafts },
+    pending,
+  );
   if (items.length === 0) return null;
 
   const open = (item: TodoItem) => {
@@ -59,6 +64,7 @@ export function LanGroupTodoBar({
       }
     });
     if (card !== undefined) requestMessageFocus(groupId, card.id);
+    else if (item.kind === "approve" && item.selection) onOpen(item.selection);
     else if (item.kind !== "draft") onOpen({ type: "task", taskId: item.taskId });
   };
 

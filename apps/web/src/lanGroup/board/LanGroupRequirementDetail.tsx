@@ -2,11 +2,10 @@ import {
   type LanGroupCommand,
   type LanGroupId,
   type LanGroupRequirement,
-  lanGroupRequirementTasks,
+  lanGroupRequirementArchived,
   lanGroupRollup,
   type LanGroupSnapshot,
   type LanGroupTaskId,
-  lanGroupTaskArchived,
   lanGroupTaskStatus,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
@@ -41,6 +40,9 @@ import {
   assigneeChoices,
   assigneeKey,
   canEditRequirement,
+  canEditTask,
+  requirementTasks,
+  pendingRequirements,
   canSettleWholeReview,
   type PlanRow,
   planRows,
@@ -82,17 +84,15 @@ export function LanGroupRequirementDetail({
   const [failure, setFailure] = useState<string | null>(null);
   const isSub = requirement.parentId !== null;
   const parent = isSub ? byId.requirements.get(requirement.parentId) : undefined;
-  const archived = requirement.archivedAt !== null;
+  const archived = lanGroupRequirementArchived(requirement.id, byId);
   const editable = !archived && canEditRequirement(requirement, me, ownerId, byId);
-  const tasks = lanGroupRequirementTasks(requirement.id, byId).filter(
-    (task) => !lanGroupTaskArchived(task, byId),
-  );
+  const tasks = requirementTasks(requirement.id, byId);
   const rollup = lanGroupRollup(tasks, byId);
   const review = wholeReview(requirement, byId);
   const rows = planRows(requirement, byId);
   const requester = members.find((member) => member.id === requirement.requestedBy)?.name;
   const someone = gt("someone who left", { $context: "a group member no longer in the group" });
-  const waitsOn = requirement.waitsOn.flatMap((id) => byId.requirements.get(id) ?? []);
+  const waitsOn = pendingRequirements(requirement, byId);
   const waitedBy = waitedOnBy(requirement, byId);
   const choices = assigneeChoices(members);
 
@@ -108,7 +108,7 @@ export function LanGroupRequirementDetail({
   };
 
   const subTitle = (sub: LanGroupRequirement) => {
-    const first = sub.waitsOn.flatMap((id) => byId.requirements.get(id)?.title ?? [])[0];
+    const first = pendingRequirements(sub, byId)[0]?.title;
     return first === undefined
       ? gt("Sub-requirement")
       : gt("Sub-requirement · waits for “{title}”", { title: first });
@@ -248,7 +248,9 @@ export function LanGroupRequirementDetail({
           <Button
             size="sm"
             variant={
-              canSettleWholeReview(requirement, me, ownerId, members) ? "default" : "outline"
+              canSettleWholeReview(requirement, me, ownerId, members, review.items)
+                ? "default"
+                : "outline"
             }
             className="mt-3"
             onClick={() => onSelect({ type: "review", requirementId: requirement.id })}
@@ -266,11 +268,10 @@ export function LanGroupRequirementDetail({
             <p className="text-xs text-muted-foreground">{gt("No tasks yet.")}</p>
           ) : (
             <div className="rounded-lg border border-border bg-card text-xs">
-              <div className="grid grid-cols-[minmax(0,1fr)_6rem_5.5rem_2.75rem] items-center gap-2 px-2.5 py-1 text-2xs text-muted-foreground">
+              <div className="grid grid-cols-[minmax(0,1fr)_6rem_5.5rem] items-center gap-2 px-2.5 py-1 text-2xs text-muted-foreground">
                 <span>{gt("Task", { $context: "plan column" })}</span>
                 <span>{gt("Does it", { $context: "plan column" })}</span>
                 <span>{gt("Review", { $context: "plan column" })}</span>
-                <span />
               </div>
               {rows.map((row) => (
                 <PlanRowView
@@ -330,7 +331,7 @@ export function LanGroupRequirementDetail({
                     )
                   }
                   move={
-                    editable && row.kind === "task"
+                    !archived && row.kind === "task" && canEditTask(row.task, me, ownerId, byId)
                       ? (afterId) =>
                           void send({ type: "task.reorder", taskId: row.task.id, afterId })
                       : null
@@ -382,7 +383,7 @@ export function LanGroupRequirementDetail({
           </Button>
         </div>
       ) : null}
-      {dialog === "task" ? (
+      {editable && dialog === "task" ? (
         <LanGroupNewTaskDialog
           groupId={groupId}
           snapshot={snapshot}
@@ -391,7 +392,7 @@ export function LanGroupRequirementDetail({
           onCreated={(taskId) => onSelect({ type: "task", taskId })}
         />
       ) : null}
-      {dialog === "sub" ? (
+      {editable && dialog === "sub" ? (
         <LanGroupRequirementDialog
           groupId={groupId}
           snapshot={snapshot}
@@ -428,7 +429,7 @@ function PlanRowView({
   return (
     <div
       className={cn(
-        "grid grid-cols-[minmax(0,1fr)_6rem_5.5rem_2.75rem] items-center gap-2 border-t border-border px-2.5 py-1",
+        "group relative grid grid-cols-[minmax(0,1fr)_6rem_5.5rem] items-center gap-2 border-t border-border px-2.5 py-1",
         row.kind === "sub" && "bg-muted/40",
       )}
     >
@@ -443,7 +444,7 @@ function PlanRowView({
       </button>
       <span className="min-w-0 truncate">{cells.who}</span>
       <span className="min-w-0 truncate text-muted-foreground">{cells.review}</span>
-      <span className="flex justify-end">
+      <span className="invisible absolute right-1 flex justify-end rounded bg-card group-hover:visible group-focus-within:visible">
         {move !== null && row.kind === "task" && row.upAfter !== undefined ? (
           <Button
             size="icon-xs"

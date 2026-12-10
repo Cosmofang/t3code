@@ -1,4 +1,5 @@
 import {
+  lanGroupTaskWaits,
   type LanGroupId,
   type LanGroupRequirement,
   type LanGroupSnapshot,
@@ -24,6 +25,8 @@ import type { LanGroupBoardSelection } from "../slots";
 import {
   canSettleWholeReview,
   type TaskById,
+  pendingRequirements,
+  requirementTasks,
   waitedOnBy,
   wholeReview,
 } from "./lanGroupBoard.logic";
@@ -52,17 +55,43 @@ export function LanGroupWholeReview({
   const gt = useGT();
   const { members, me } = snapshot;
   const nameOf = useAssigneeName(members);
-  const { open, items } = wholeReview(requirement, byId);
+  const { open, items, missing } = wholeReview(requirement, byId);
+  const allowed = canSettleWholeReview(requirement, me, snapshot.group.ownerMemberId, members);
   const settles =
-    open && canSettleWholeReview(requirement, me, snapshot.group.ownerMemberId, members);
+    open && canSettleWholeReview(requirement, me, snapshot.group.ownerMemberId, members, items);
+  const ids = JSON.stringify(items.map((item) => item.id).sort());
+  const [scope, setScope] = useState({ round: requirement.reviewRound, ids, changed: false });
   /** The items being sent back, with the reason typed so far. */
   const [returns, setReturns] = useState<ReadonlyMap<string, string>>(new Map());
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<string | null>(null);
+  if (scope.round !== requirement.reviewRound || scope.ids !== ids) {
+    setScope({ round: requirement.reviewRound, ids, changed: true });
+    setReturns(new Map());
+    setFailure(null);
+    setOutcome(null);
+  }
   const parent =
     requirement.parentId === null ? undefined : byId.requirements.get(requirement.parentId);
-  const next = waitedOnBy(requirement, byId);
+  const next = !open
+    ? []
+    : waitedOnBy(requirement, byId).filter(
+        (other) =>
+          pendingRequirements(other, byId).length === 1 &&
+          requirementTasks(requirement.id, byId).every(
+            (task) => task.column === "done" || items.some((item) => item.id === task.id),
+          ) &&
+          requirementTasks(other.id, byId).some(
+            (task) =>
+              task.column === "todo" &&
+              lanGroupTaskWaits(task, byId).every((wait) =>
+                wait.type === "requirement"
+                  ? wait.requirementId === requirement.id
+                  : items.some((item) => item.id === wait.taskId),
+              ),
+          ),
+      );
   const sentBack = items.filter((task) => returns.has(task.id));
   const passing = items.length - sentBack.length;
   const reasonsMissing = sentBack.some((task) => (returns.get(task.id) ?? "").trim() === "");
@@ -85,7 +114,7 @@ export function LanGroupWholeReview({
         taskId: task.id,
         reason: (returns.get(task.id) ?? "").trim(),
       })),
-      expectedRound: requirement.reviewRound,
+      expectedRound: scope.round,
     }).then(
       () => null,
       (cause: unknown) => (cause instanceof Error ? cause.message : String(cause)),
@@ -140,17 +169,24 @@ export function LanGroupWholeReview({
           {gt("{title} · Whole review", { title: requirement.title })}
         </h2>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          {next.length === 0
-            ? gt("{count} delivered · {name} reviews", {
-                count: items.length,
-                name: reviewerName,
-              })
-            : gt("{count} delivered · {name} reviews · “{next}” starts once it passes", {
-                count: items.length,
-                name: reviewerName,
-                next: next[0]?.title ?? "",
-              })}
+          {missing
+            ? gt("Waiting for {name} to deliver", { name: nameOf(missing.assignee) })
+            : next.length === 0
+              ? gt("{count} delivered · {name} reviews", {
+                  count: items.length,
+                  name: reviewerName,
+                })
+              : gt("{count} delivered · {name} reviews · “{next}” starts once it passes", {
+                  count: items.length,
+                  name: reviewerName,
+                  next: next[0]?.title ?? "",
+                })}
         </p>
+        {scope.changed && outcome === null ? (
+          <p role="status" className="mt-2 text-xs text-muted-foreground">
+            {gt("The review scope changed. Please review it again.")}
+          </p>
+        ) : null}
         {!open && outcome === null ? (
           <p className="mt-2 text-xs text-muted-foreground">
             {gt("Not everything here is delivered yet, so it cannot be reviewed.")}
@@ -289,7 +325,9 @@ export function LanGroupWholeReview({
         </div>
       ) : open ? (
         <p className="border-t border-border px-3 py-2.5 text-xs text-muted-foreground">
-          {gt("Waiting for {name}'s review", { name: reviewerName })}
+          {allowed
+            ? gt("You worked on an item in this review. Another reviewer must submit it.")
+            : gt("Waiting for {name}'s review", { name: reviewerName })}
         </p>
       ) : null}
     </div>

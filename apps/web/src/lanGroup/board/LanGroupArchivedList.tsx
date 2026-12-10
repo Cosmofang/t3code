@@ -1,20 +1,35 @@
-import { type LanGroupCommand, type LanGroupId, lanGroupRequirementPath } from "@t3tools/contracts";
+import {
+  type LanGroupCommand,
+  type LanGroupId,
+  type LanGroupMemberId,
+  lanGroupRequirementArchived,
+  lanGroupRequirementPath,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { ArchiveRestoreIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../../components/ui/button";
 import { sendLanGroupCommand } from "../client/hooks";
-import { archivedEntries, type TaskById } from "./lanGroupBoard.logic";
+import {
+  archivedEntries,
+  canEditRequirement,
+  canEditTask,
+  type TaskById,
+} from "./lanGroupBoard.logic";
 
 /** What was archived off the group board, each with a way back, as the personal board lists it. */
 export function LanGroupArchivedList({
   groupId,
   byId,
+  me,
+  ownerId,
   onBack,
 }: {
   readonly groupId: LanGroupId;
   readonly byId: TaskById;
+  readonly me: LanGroupMemberId;
+  readonly ownerId: LanGroupMemberId;
   readonly onBack: () => void;
 }) {
   const gt = useGT();
@@ -28,12 +43,16 @@ export function LanGroupArchivedList({
         entry.parentId === null
           ? gt("Requirement", { $context: "a group requirement" })
           : gt("Sub-requirement"),
+      parentArchived: entry.parentId !== null && lanGroupRequirementArchived(entry.parentId, byId),
+      editable: canEditRequirement(entry, me, ownerId, byId),
       restore: { type: "requirement.restore", requirementId: entry.id } satisfies LanGroupCommand,
     })),
     ...tasks.map((task) => ({
       id: task.id,
       title: task.title,
       kind: gt("Task", { $context: "plan column" }),
+      parentArchived: false,
+      editable: canEditTask(task, me, ownerId, byId),
       restore: { type: "task.restore", taskId: task.id } satisfies LanGroupCommand,
     })),
   ];
@@ -69,10 +88,16 @@ export function LanGroupArchivedList({
           >
             <span className="min-w-0 flex-1 truncate text-sm">{row.title}</span>
             <span className="shrink-0 text-xs text-muted-foreground">{row.kind}</span>
-            <Button size="xs" variant="ghost" onClick={() => void restore(row.restore)}>
-              <ArchiveRestoreIcon />
-              {gt("Restore")}
-            </Button>
+            {row.parentArchived ? (
+              <span className="text-xs text-muted-foreground">
+                {gt("Restores with its parent requirement")}
+              </span>
+            ) : row.editable ? (
+              <Button size="xs" variant="ghost" onClick={() => void restore(row.restore)}>
+                <ArchiveRestoreIcon />
+                {gt("Restore")}
+              </Button>
+            ) : null}
           </div>
         ))
       )}

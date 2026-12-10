@@ -13,6 +13,7 @@ import {
   cardDocCount,
   type CardRow,
   cardRows,
+  type OpenReview,
   rollupMark,
   rollupProgress,
   statusMark,
@@ -36,12 +37,16 @@ export function LanGroupBoardCard({
   selected,
   onOpen,
   onOpenRow,
+  reviews,
+  onReview,
 }: {
   readonly card: BoardCard;
   readonly byId: TaskById;
   readonly members: ReadonlyArray<LanGroupMember>;
   readonly me: LanGroupMemberId;
   readonly selected: boolean;
+  readonly reviews: ReadonlyArray<OpenReview> | null;
+  readonly onReview: (unit: OpenReview) => void;
   readonly onOpen: () => void;
   readonly onOpenRow: (row: CardRow) => void;
 }) {
@@ -53,7 +58,7 @@ export function LanGroupBoardCard({
   const done = rollup.column === "done";
   const rows = cardRows(card, byId);
   const shown = rows.slice(0, MAX_ROWS);
-  const docs = cardDocCount(card, byId);
+  const docs = cardDocCount(card);
   const stuck = rollup.waitingOn?.type === "blocked" ? rollup.waitingOn : null;
   const title = card.type === "requirement" ? card.requirement.title : card.task.title;
 
@@ -133,7 +138,24 @@ export function LanGroupBoardCard({
           <ProgressBar progress={rollupProgress(rollup)} />
         </span>
       ) : null}
-      {done ? null : (
+      {reviews !== null ? (
+        <div className="flex flex-col">
+          {reviews.map((unit) => {
+            const subject =
+              unit.type === "task"
+                ? byId.tasks.get(unit.taskId)
+                : byId.requirements.get(unit.requirementId);
+            return subject ? (
+              <BoardCardTaskRow
+                key={subject.id}
+                state="ready"
+                title={subject.title}
+                onOpen={() => onReview(unit)}
+              />
+            ) : null;
+          })}
+        </div>
+      ) : done ? null : (
         <div className="flex flex-col">
           {stuck !== null ? (
             <span className="flex min-w-0 items-center gap-1.5 py-0.5 text-xs text-destructive-foreground">

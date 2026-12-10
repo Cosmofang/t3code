@@ -5,6 +5,7 @@ import type {
   LanGroupEvent,
   LanGroupId,
   LanGroupMemberId,
+  LanGroupRequirement,
   LanGroupStreamItem,
   LanGroupTask,
   LanGroupTaskId,
@@ -87,6 +88,7 @@ const readyForReview = (task: LanGroupTask): LanGroupTask =>
 interface FakeGroup extends Disposable {
   /** The task as the page last heard of it. */
   readonly task: (taskId: LanGroupTaskId) => LanGroupTask;
+  readonly requirement: (id: string) => LanGroupRequirement;
   /** Delivers a change as if the host had made it. */
   readonly push: (event: LanGroupEvent) => Promise<void>;
   /** Commands the fake host does not act on, as the page sent them. */
@@ -114,10 +116,12 @@ function fakeGroup(
   atReview: boolean,
   shape: (tasks: ReadonlyArray<LanGroupTask>) => ReadonlyArray<LanGroupTask> = (tasks) => tasks,
   base = prototype02,
+  handleLink?: (title: string) => void,
 ): FakeGroup {
   localStorage.setItem("t3.lanGroup.fakeAs", who);
   const client = createFakeLanGroupClient();
   const tasks = new Map<string, LanGroupTask>();
+  const requirements = new Map<string, LanGroupRequirement>();
   const listeners = new Set<(item: LanGroupStreamItem) => void>();
   const sent: Array<LanGroupCommand> = [];
   const seen: Array<LanGroupCommand> = [];
@@ -131,6 +135,10 @@ function fakeGroup(
     ...client,
     command: async (groupId, command) => {
       seen.push(command);
+      if (command.type === "docLink.add" && handleLink) {
+        handleLink(command.title);
+        return {};
+      }
       if (!RECORDED.has(command.type)) return client.command(groupId, command);
       sent.push(command);
       if (command.type !== "task.create") return {};
@@ -166,6 +174,8 @@ function fakeGroup(
               }
             : item;
         if (shown.type === "snapshot")
+          for (const req of shown.snapshot.requirements) requirements.set(req.id, req);
+        if (shown.type === "snapshot")
           for (const task of shown.snapshot.tasks) tasks.set(task.id, task);
         if (shown.type === "event" && shown.envelope.event.type === "task.upserted") {
           tasks.set(shown.envelope.event.task.id, shown.envelope.event.task);
@@ -182,6 +192,7 @@ function fakeGroup(
   };
   setLanGroupClientForTesting(watched);
   return {
+    requirement: (id) => requirements.get(id)!,
     task: (taskId) => tasks.get(taskId) as LanGroupTask,
     push,
     sent,
@@ -335,6 +346,11 @@ describe("LanGroupBoardTab", () => {
       type: "task.upserted",
       task: {
         ...tests,
+        requirementId: null,
+        review: {
+          mode: "reviewer",
+          reviewer: { type: "member", memberId: "member-lisi" as LanGroupMemberId },
+        },
         column: "review",
         progress: tests.progress && { ...tests.progress, stage: "awaiting-review" },
       },
@@ -357,7 +373,7 @@ describe("LanGroupBoardTab", () => {
     await page.getByRole("textbox", { name: "Title" }).fill("发布 Excel 导出");
     await page.getByRole("textbox", { name: "Done when" }).fill("打好标签\n\n通知财务");
     await page.getByRole("button", { name: "Add task" }).click();
-    // A standalone task its requester reviews.
+    // Standalone tasks default to no review.
     expect(group.sent[0]).toEqual({
       type: "task.create",
       title: "发布 Excel 导出",
@@ -366,7 +382,7 @@ describe("LanGroupBoardTab", () => {
       assignee: { type: "group-ai" },
       waitsOn: [],
       requirementId: null,
-      review: { mode: "reviewer", reviewer: { type: "member", memberId: "member-zhangsan" } },
+      review: { mode: "none" },
     });
     // The new task's detail opens.
     await expect.element(screen.getByRole("heading", { name: "发布 Excel 导出" })).toBeVisible();
@@ -588,7 +604,7 @@ describe("LanGroupBoardTab", () => {
     const done = page.getByRole("region", { name: "Done" });
     await expect.element(doing.getByText("订单支持 Excel 导出", { exact: true })).toBeVisible();
     await expect.element(doing.getByText("2/6")).toBeVisible();
-    await expect.element(doing.getByText("3 docs")).toBeVisible();
+    await expect.element(doing.getByText("1 doc")).toBeVisible();
     // Its two rows: a sub-requirement waiting for the group AI, one waiting on the other.
     await expect.element(doing.getByText("导出功能 · Sub-requirement")).toBeVisible();
     await expect.element(doing.getByText("Waits for “导出功能”")).toBeVisible();
@@ -613,7 +629,36 @@ describe("LanGroupBoardTab", () => {
 
     await page.getByRole("button", { name: "For my review 1" }).click();
     await expect.element(screen.getByText("登录页改版", { exact: true })).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Waits for “导出功能”")).not.toBeInTheDocument();
     await screen.getByText("订单支持 Excel 导出", { exact: true }).click();
+    await expect
+      .element(detail().getByRole("heading", { name: "导出功能 · Whole review" }))
+      .toBeVisible();
+  });
+
+  it("opens each pending review on one card independently", async () => {
+    using _group = fakeGroup(
+      "lisi",
+      false,
+      (tasks) =>
+        exportDelivered(tasks).map((task) =>
+          task.id === TESTS
+            ? {
+                ...task,
+                review: {
+                  mode: "reviewer",
+                  reviewer: { type: "member", memberId: "member-lisi" as LanGroupMemberId },
+                },
+              }
+            : task,
+        ),
+      asIs,
+    );
+    await using screen = await render(<Board initial={null} />);
+    await screen.getByRole("button", { name: "For my review 2" }).click();
+    await screen.getByRole("button", { name: "补导出测试", exact: true }).click();
+    await expect.element(detail().getByRole("heading", { name: "补导出测试" })).toBeVisible();
+    await screen.getByRole("button", { name: "导出功能", exact: true }).click();
     await expect
       .element(detail().getByRole("heading", { name: "导出功能 · Whole review" }))
       .toBeVisible();
@@ -649,6 +694,167 @@ describe("LanGroupBoardTab", () => {
       expectedRound: 0,
     });
     await expect.element(screen.getByText("Passed. Everything here is done.")).toBeVisible();
+  });
+
+  it.each(["round", "items"])("clears a return when the review %s changes", async (change) => {
+    using group = fakeGroup("lisi", false, exportDelivered, asIs);
+    await using screen = await render(
+      <Board initial={{ type: "review", requirementId: "req-excel-export" as never }} />,
+    );
+    const notes = page.getByRole("listitem", { name: "写导出使用说明" });
+    await notes.getByRole("button", { name: "Send this back" }).click();
+    await notes.getByRole("textbox").fill("Old reason");
+    const requirement = group.requirement("req-excel-export");
+    if (change === "round")
+      await group.push({
+        type: "requirement.upserted",
+        requirement: { ...requirement, reviewRound: 1 },
+      });
+    else
+      await group.push({ type: "task.upserted", task: { ...group.task(TESTS), column: "done" } });
+    await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByText("The review scope changed. Please review it again."))
+      .toBeVisible();
+    await detail()
+      .getByRole("button", { name: /^Pass / })
+      .click();
+    expect(group.seen.at(-1)).toMatchObject({
+      returns: [],
+      expectedRound: change === "round" ? 1 : 0,
+    });
+  });
+
+  it("only offers the whole review from a delivered item's detail", async () => {
+    using _group = fakeGroup("lisi", false, exportDelivered, asIs);
+    await using screen = await render(<Board initial={TESTS} />);
+    await expect
+      .element(screen.getByRole("button", { name: "Open the whole review" }))
+      .toBeVisible();
+    await expect
+      .element(detail().getByRole("button", { name: "Pass", exact: true }))
+      .not.toBeInTheDocument();
+  });
+
+  it("reuses the task index across chat updates and board selection", async () => {
+    let scans = 0;
+    using group = fakeGroup("lisi", false, (tasks) => {
+      const tracked = [...tasks];
+      Object.defineProperty(tracked, "toSorted", {
+        value: (compare: (a: LanGroupTask, b: LanGroupTask) => number) => {
+          scans++;
+          return tasks.toSorted(compare);
+        },
+      });
+      return tracked;
+    });
+    await using screen = await render(<Board initial={null} />);
+    await expect.element(screen.getByText("补导出测试", { exact: true })).toBeVisible();
+    const initial = scans;
+    await group.push({ type: "read.updated", readSeq: 9 });
+    await screen.getByText("补导出测试", { exact: true }).click();
+    await expect.element(detail().getByRole("heading", { name: "补导出测试" })).toBeVisible();
+    expect(scans).toBe(initial);
+  });
+
+  it("keeps the columns beside the detail panel", async () => {
+    using _group = fakeGroup("lisi", false, asIs, asIs);
+    await page.viewport(1240, 860);
+    await using screen = await render(<Board initial={TESTS} />);
+    await expect.element(detail()).toBeVisible();
+    const done = screen.getByRole("region", { name: "Done" }).element().getBoundingClientRect();
+    expect(done.right).toBeLessThanOrEqual(detail().element().getBoundingClientRect().left);
+  });
+
+  it("resumes attaching documents to the created task after a failure", async () => {
+    let fail = true;
+    using group = fakeGroup("zhangsan", false, asIs, asIs, (title) => {
+      if (title === "B" && fail) {
+        fail = false;
+        throw new Error("Offline");
+      }
+    });
+    await using screen = await render(<Board initial={null} />);
+    await page.getByRole("button", { name: "New" }).click();
+    await page.getByRole("menuitem", { name: "Task…" }).click();
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Release");
+    const add = page.getByRole("button", { name: "Add link" });
+    await page.getByRole("textbox", { name: "Document title" }).fill("x".repeat(201));
+    await page.getByRole("textbox", { name: "Document link" }).fill("https://example.org");
+    await expect.element(add).toBeDisabled();
+    await page.getByRole("textbox", { name: "Document title" }).fill("A");
+    await page
+      .getByRole("textbox", { name: "Document link" })
+      .fill("https://example.org/" + "x".repeat(2000));
+    await expect.element(add).toBeDisabled();
+    for (const name of ["A", "B"]) {
+      await page.getByRole("textbox", { name: "Document title" }).fill(name);
+      await page
+        .getByRole("textbox", { name: "Document link" })
+        .fill("https://example.com/" + name);
+      await page.getByRole("button", { name: "Add link" }).click();
+    }
+    await page.getByRole("button", { name: "Add task" }).click();
+    await expect.element(screen.getByRole("alert")).toHaveTextContent("Offline");
+    await page.getByRole("button", { name: /Add task|Retry/ }).click();
+    await expect.element(screen.getByRole("heading", { name: "Release" })).toBeVisible();
+    expect(
+      group.seen.map((cmd) => (cmd.type === "docLink.add" ? [cmd.title, cmd.target] : cmd.type)),
+    ).toEqual([
+      "task.create",
+      ...["A", "B", "B"].map((title) => [title, { type: "task", taskId: "task-new-1" }]),
+    ]);
+  });
+
+  it("keeps descendants read-only while their parent is archived", async () => {
+    using group = fakeGroup("zhangsan", false, asIs, asIs);
+    await using screen = await render(<Board initial={TESTS} />);
+    const parent = group.requirement("req-excel");
+    await group.push({
+      type: "requirement.upserted",
+      requirement: { ...parent, archivedAt: parent.updatedAt },
+    });
+    await expect
+      .element(detail().getByRole("button", { name: "Add link" }))
+      .not.toBeInTheDocument();
+    await detail()
+      .getByRole("button", { name: /订单支持 Excel 导出/ })
+      .click();
+    await expect
+      .element(screen.getByRole("button", { name: "Add a task…" }))
+      .not.toBeInTheDocument();
+  });
+
+  it("identifies the missing delivery on an incomplete whole review", async () => {
+    using _group = fakeGroup(
+      "lisi",
+      false,
+      (tasks) =>
+        exportDelivered(tasks).map((task) =>
+          task.id === TESTS ? { ...task, column: "doing" } : task,
+        ),
+      asIs,
+    );
+    await using screen = await render(
+      <Board initial={{ type: "review", requirementId: "req-excel-export" as never }} />,
+    );
+    await expect.element(screen.getByText("Waiting for 李四's AI to deliver")).toBeVisible();
+    await expect.element(detail().getByText(/starts once it passes/)).not.toBeInTheDocument();
+  });
+
+  it("shows inherited archives and restricts restoration to editors", async () => {
+    using group = fakeGroup("lisi", false, asIs, asIs);
+    await using screen = await render(<Board initial={null} />);
+    const parent = group.requirement("req-excel");
+    await group.push({
+      type: "requirement.upserted",
+      requirement: { ...parent, archivedAt: parent.updatedAt },
+    });
+    await page.getByRole("button", { name: /^Archived \(/ }).click();
+    await expect
+      .element(screen.getByText("Restores with its parent requirement").first())
+      .toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Restore" })).not.toBeInTheDocument();
   });
 
   it("sends one item of a whole review back with its reason and passes the rest", async () => {
@@ -729,10 +935,15 @@ describe("LanGroupBoardTab", () => {
     await expect
       .element(panel.getByRole("button", { name: "Move “写导出使用说明” down" }))
       .not.toBeInTheDocument();
+    await expect
+      .element(panel.getByRole("button", { name: "Move “写导出使用说明” up" }))
+      .not.toBeInTheDocument();
+    await panel.getByRole("button", { name: "写导出使用说明", exact: true }).hover();
     await panel.getByRole("button", { name: "Move “写导出使用说明” up" }).click();
     expect(group.seen).toEqual([
       { type: "task.reorder", taskId: "task-notes", afterId: "task-export" },
     ]);
+    await panel.getByRole("button", { name: "写导出使用说明", exact: true }).hover();
     await expect
       .element(panel.getByRole("button", { name: "Move “写导出使用说明” down" }))
       .toBeVisible();

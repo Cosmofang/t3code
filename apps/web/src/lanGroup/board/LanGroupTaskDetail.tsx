@@ -4,7 +4,8 @@ import {
   type LanGroupMemberId,
   type LanGroupMessage,
   lanGroupRequirementPath,
-  lanGroupReviewOpen,
+  lanGroupTaskArchived,
+  lanGroupTaskWaits,
   lanGroupReviewUnit,
   type LanGroupSnapshot,
   type LanGroupTask,
@@ -76,7 +77,12 @@ export function LanGroupTaskDetail({
   const columnLabels = useBoardColumnLabels();
   const { byId, numbers, members, me } = context;
   const number = numbers.get(task.id) ?? 0;
-  const waits = task.waitsOn.flatMap((id) => byId.tasks.get(id) ?? []);
+  const waits =
+    task.column === "done"
+      ? []
+      : lanGroupTaskWaits(task, byId).flatMap((wait) =>
+          wait.type === "task" ? (byId.tasks.get(wait.taskId) ?? []) : [],
+        );
   const requirement = lanGroupRequirementPath(task.requirementId, byId);
   const source =
     task.sourceMessageId === null
@@ -85,11 +91,11 @@ export function LanGroupTaskDetail({
   const step = nextStep(task, byId, snapshot.group.ownerMemberId);
   const unit = lanGroupReviewUnit(task, byId);
   const wholeReviewId =
-    unit.type === "requirement" && task.column === "review" && lanGroupReviewOpen(unit, byId)
+    unit.type === "requirement" && task.column === "review" && !lanGroupTaskArchived(task, byId)
       ? unit.requirementId
       : null;
   const editable =
-    task.archivedAt == null && canEditTask(task, me, snapshot.group.ownerMemberId, byId);
+    !lanGroupTaskArchived(task, byId) && canEditTask(task, me, snapshot.group.ownerMemberId, byId);
   const columnLabel =
     myTaskAction(task, me, byId) === "review"
       ? gt("Waiting for your check", { $context: "a review task ready for its reviewer" })
@@ -233,6 +239,7 @@ export function LanGroupTaskDetail({
       </div>
 
       <LanGroupTaskActions
+        boardIndex={byId}
         groupId={groupId}
         task={task}
         snapshot={snapshot}
