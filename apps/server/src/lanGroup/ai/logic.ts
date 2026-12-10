@@ -11,7 +11,11 @@ import {
   type LanGroupMember,
   type LanGroupMemberId,
   type LanGroupMessage,
+  type LanGroupRequirement,
   type LanGroupTask,
+  lanGroupBoardIndex,
+  lanGroupReviewUnit,
+  lanGroupTaskArchived,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -342,21 +346,23 @@ const COLUMN_NAMES: Record<LanGroupTask["column"], string> = {
 
 /** One line per task on the board: who, where, how far, and what it waits on. */
 function boardLines(
-  tasks: ReadonlyArray<LanGroupTask>,
+  board: {
+    readonly tasks: ReadonlyArray<LanGroupTask>;
+    readonly requirements: ReadonlyArray<LanGroupRequirement>;
+  },
   members: ReadonlyArray<LanGroupMember>,
 ): ReadonlyArray<string> {
-  const live = tasks.filter((task) => (task.archivedAt ?? null) === null);
+  const index = lanGroupBoardIndex(board);
+  const live = board.tasks.filter((task) => !lanGroupTaskArchived(task, index));
   const titleOf = (taskId: string) => live.find((task) => task.id === taskId)?.title ?? taskId;
   return live.map((task) => {
-    const reviewers = live
-      .filter((review) => review.kind === "review" && review.reviews.includes(task.id))
-      .map((review) => actorName(review.assignee, members));
+    const unit = lanGroupReviewUnit(task, index);
+    const reviewers = unit.type === "none" ? [] : [actorName(unit.reviewer, members)];
     const progress = task.progress;
     const parts = [
       `"${quoted(task.title)}"`,
       `assignee: ${actorName(task.assignee, members)}`,
       `column: ${COLUMN_NAMES[task.column]}`,
-      ...(task.kind === "review" ? ["kind: review"] : []),
       ...(progress === null ? [] : [`progress: ${progress.stage}`]),
       ...(progress?.stage === "failed"
         ? [`failure: ${quoted(clip(progress.summary ?? "no reason given", 300))}`]
@@ -396,6 +402,7 @@ export function chatPrompt(input: {
   /** The group's messages before the request, oldest first. */
   readonly history: ReadonlyArray<LanGroupMessage>;
   readonly tasks: ReadonlyArray<LanGroupTask>;
+  readonly requirements: ReadonlyArray<LanGroupRequirement>;
   readonly message: LanGroupMessage;
   /** Whether the request's images come with the prompt, or could not be passed on. */
   readonly images: "attached" | "missing" | "none";
@@ -406,7 +413,7 @@ export function chatPrompt(input: {
     .filter((entry) => entry.id !== message.id)
     .map((entry) => historyLine(entry, members));
   const history = newestHistory(lines);
-  const board = boardLines(input.tasks, members);
+  const board = boardLines(input, members);
   const imageNames = messageImages(message).map((attachment) => attachment.name);
   return [
     `You are the group AI of the team chat "${group.name}".`,

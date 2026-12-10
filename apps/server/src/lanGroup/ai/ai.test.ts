@@ -7,6 +7,7 @@ import {
   GitCommandError,
   LanGroupError,
   lanGroupJobId,
+  lanGroupReviewJobTaskId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -55,7 +56,7 @@ import * as ThreadFolders from "../../threadFolders/ThreadFolderService.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { LanGroupJobs } from "../ports/LanGroupAi.ts";
-import { LanGroupBoard } from "../ports/LanGroupBoard.ts";
+import { LanGroupBoard, type LanGroupReadyReview } from "../ports/LanGroupBoard.ts";
 import { LanGroupBus } from "../ports/LanGroupBus.ts";
 import { LanGroupUplink } from "../ports/LanGroupUplink.ts";
 import * as Attachments from "./attachments.ts";
@@ -92,19 +93,21 @@ const task = (
 ): LanGroupTask => ({
   id: id as LanGroupTaskId,
   groupId: GROUP,
-  requirement: "Excel export",
-  draftId: null,
+  requirementId: null,
   title: `Task ${id}`,
   details: "",
   acceptanceCriteria: [],
-  kind: "work",
+  review: { mode: "none" },
   waitsOn: [],
-  reviews: [],
   column: "todo",
   requestedBy: OWNER,
   round: 0,
   returnReason: null,
   progress: null,
+  reviewRound: 0,
+  reviewProgress: null,
+  order: 0,
+  docLinks: [],
   sourceMessageId: null,
   createdAt: AT,
   updatedAt: AT,
@@ -178,6 +181,7 @@ function makeWorld() {
     tasks: new Map<string, LanGroupTask>(),
     /** Who asked for a task's current round, as the board recorded it. */
     roundRequesters: new Map<string, LanGroupMemberId>(),
+    reviews: [] as Array<LanGroupReadyReview>,
     drafts: [] as Array<LanGroupDraft>,
     posted: [] as Array<LanGroupMessage>,
     published: [] as Array<{
@@ -293,7 +297,24 @@ function makeWorld() {
     }),
     Layer.mock(LanGroupBoard)({
       snapshot: () =>
-        Effect.sync(() => ({ tasks: [...world.tasks.values()], drafts: world.drafts })),
+        Effect.sync(() => ({
+          requirements: [],
+          tasks: [...world.tasks.values()],
+          drafts: world.drafts,
+        })),
+      readyAiReviews: () => Effect.sync(() => world.reviews),
+      jobAssignee: (_groupId, jobTaskId) => {
+        const found =
+          world.tasks.get(jobTaskId)?.assignee ??
+          world.reviews.find((review) => review.jobTaskId === jobTaskId)?.reviewer;
+        return found === undefined
+          ? Effect.fail(new LanGroupError({ message: "no task", code: "not-found" }))
+          : Effect.succeed(found);
+      },
+      applyReviewProgress: (_groupId, _jobTaskId, progress) =>
+        Effect.sync(() => {
+          world.applied.push(progress);
+        }),
       readyAiTasks: () =>
         Effect.sync(() =>
           [...world.tasks.values()].filter(
@@ -821,22 +842,12 @@ it.effect("offers each ready AI task once with one progress card, and records re
           },
         }),
       );
-      world.tasks.set(
-        "task-review",
-        task("task-review", {
-          kind: "review",
-          assignee: { type: "member", memberId: LISI },
-          column: "done",
-          waitsOn: ["task-code" as LanGroupTaskId],
-          reviews: ["task-code" as LanGroupTaskId],
-        }),
-      );
       world.tasks.set("task-docs", task("task-docs", { assignee: { type: "group-ai" } }));
       world.tasks.set(
         "task-tests",
         task("task-tests", {
           assignee: { type: "member-ai", memberId: LISI },
-          waitsOn: ["task-review" as LanGroupTaskId],
+          waitsOn: ["task-code" as LanGroupTaskId],
         }),
       );
       world.tasks.set(
@@ -927,15 +938,19 @@ it.effect("offers an AI's review with the work it checks, from that work's branc
           },
         }),
       );
-      // The board offers it once the work waits for review; this fake offers any AI task in todo.
-      world.tasks.set(
-        "task-review",
-        task("task-review", {
-          kind: "review",
-          assignee: { type: "member-ai", memberId: LISI },
-          reviews: ["task-code" as LanGroupTaskId],
-        }),
-      );
+      // The board offers an AI review once the work waits for it.
+      const code = world.tasks.get("task-code")!;
+      world.reviews.push({
+        jobTaskId: lanGroupReviewJobTaskId(code.id),
+        round: 0,
+        reviewer: { type: "member-ai", memberId: LISI },
+        title: code.title,
+        details: code.details,
+        acceptanceCriteria: code.acceptanceCriteria,
+        requirement: null,
+        requestedBy: OWNER,
+        items: [code],
+      });
 
       yield* ai.jobs.offerReady(GROUP);
       yield* ai.drain;
@@ -1156,16 +1171,7 @@ it.effect("asks again when a reviewer who may not command the group AI returns i
           assignee: { type: "group-ai" },
           round: 1,
           returnReason: "金额要保留两位小数",
-        }),
-      );
-      world.tasks.set(
-        "task-review",
-        task("task-review", {
-          kind: "review",
-          assignee: { type: "member", memberId: XIAOWANG },
-          column: "doing",
-          waitsOn: ["task-code" as LanGroupTaskId],
-          reviews: ["task-code" as LanGroupTaskId],
+          review: { mode: "reviewer", reviewer: { type: "member", memberId: XIAOWANG } },
         }),
       );
       yield* ai.jobs.offerReady(GROUP);
@@ -1210,15 +1216,6 @@ it.effect("offers a retried round as asked for by whoever retried it, with the t
           attachments: [sheet],
           origin,
           aiModel: { instanceId: "codex", model: "gpt-5" } as never,
-        }),
-      );
-      world.tasks.set(
-        "task-review",
-        task("task-review", {
-          kind: "review",
-          assignee: { type: "member", memberId: XIAOWANG },
-          waitsOn: ["task-tests" as LanGroupTaskId],
-          reviews: ["task-tests" as LanGroupTaskId],
         }),
       );
       world.roundRequesters.set("task-tests", LISI);

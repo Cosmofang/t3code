@@ -1,4 +1,6 @@
 import type {
+  LanGroupAiRef,
+  LanGroupAssignee,
   LanGroupAttachment,
   LanGroupTaskOrigin,
   LanGroupWorkPlan,
@@ -10,7 +12,7 @@ import type {
   LanGroupId,
   LanGroupMemberId,
   LanGroupMessageId,
-  LanGroupAssignee,
+  LanGroupRequirement,
   LanGroupTask,
   LanGroupTaskChange,
   LanGroupTaskId,
@@ -20,8 +22,9 @@ import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 
 /**
- * The group board on the host: drafts, tasks, dependencies, reviews. Implemented by the board
- * line (`../board/`). It publishes `task.upserted` and `draft.upserted` through LanGroupBus.
+ * The group board on the host: requirements, drafts, tasks, dependencies, reviews. Implemented by
+ * the board line (`../board/`). It publishes `requirement.upserted`, `task.upserted` and
+ * `draft.upserted` through LanGroupBus.
  */
 export type LanGroupBoardCommand = Extract<
   LanGroupCommand,
@@ -37,6 +40,19 @@ export type LanGroupBoardCommand = Extract<
       | "task.handToAi"
       | "task.retry"
       | "task.remove"
+      | "task.restore"
+      | "task.move"
+      | "task.reorder"
+      | "task.setReview"
+      | "task.setWaitsOn"
+      | "requirement.create"
+      | "requirement.update"
+      | "requirement.reorder"
+      | "requirement.archive"
+      | "requirement.restore"
+      | "requirement.review"
+      | "docLink.add"
+      | "docLink.remove"
       | "job.delegate"
       | "job.review";
   }
@@ -55,11 +71,28 @@ export interface LanGroupBoardCaller {
   readonly isOwner: boolean;
 }
 
+/** An open review whose reviewer is an AI; the AI line offers each round once. */
+export interface LanGroupReadyReview {
+  /** `lanGroupReviewJobTaskId` of the task or requirement under review. */
+  readonly jobTaskId: LanGroupTaskId;
+  readonly round: number;
+  readonly reviewer: LanGroupAiRef;
+  readonly title: string;
+  readonly details: string;
+  readonly acceptanceCriteria: ReadonlyArray<string>;
+  /** The requirement it belongs to, by title. */
+  readonly requirement: string | null;
+  readonly requestedBy: LanGroupMemberId;
+  /** The delivered tasks it settles. */
+  readonly items: ReadonlyArray<LanGroupTask>;
+}
+
 export class LanGroupBoard extends Context.Service<
   LanGroupBoard,
   {
     readonly snapshot: (groupId: LanGroupId) => Effect.Effect<
       {
+        readonly requirements: ReadonlyArray<LanGroupRequirement>;
         readonly tasks: ReadonlyArray<LanGroupTask>;
         readonly drafts: ReadonlyArray<LanGroupDraft>;
       },
@@ -70,10 +103,10 @@ export class LanGroupBoard extends Context.Service<
       command: LanGroupBoardCommand,
     ) => Effect.Effect<LanGroupCommandResult, LanGroupError>;
     /**
-     * Its requester or the group owner changes or deletes a task (`task.update`, `task.delete`,
-     * or an AI's proposal they agreed to). `job` is what the AI line knows of the current round's
-     * offer: an accepted one counts as started; an open one is replaced by the next round, which
-     * the AI line offers again with the new content. Returns the task as it is now.
+     * Who may edit a task changes or archives it (`task.update`, `task.delete`, or an AI's
+     * proposal they agreed to). `job` is what the AI line knows of the current round's offer: an
+     * accepted one counts as started; an open one is replaced by the next round, which the AI line
+     * offers again with the new content. Returns the task as it is now.
      */
     readonly changeTask: (
       caller: LanGroupBoardCaller,
@@ -91,7 +124,7 @@ export class LanGroupBoard extends Context.Service<
         readonly tasks: ReadonlyArray<LanGroupDraftTask>;
       },
     ) => Effect.Effect<LanGroupDraft, LanGroupError>;
-    /** A single task straight onto the board, for "@某人的AI do this". */
+    /** A single standalone task straight onto the board, for "@某人的AI do this". */
     readonly createTask: (
       groupId: LanGroupId,
       input: {
@@ -121,9 +154,17 @@ export class LanGroupBoard extends Context.Service<
       taskId: LanGroupTaskId,
     ) => Effect.Effect<LanGroupTask, LanGroupError>;
     /**
+     * Who runs a job, from the task id it carries: a work job's assignee, or a review job's
+     * current reviewer.
+     */
+    readonly jobAssignee: (
+      groupId: LanGroupId,
+      jobTaskId: LanGroupTaskId,
+    ) => Effect.Effect<LanGroupAssignee, LanGroupError>;
+    /**
      * Who asked for the task's current round when that is not its requester: the reviewer who
-     * sent it back, the person who retried it, or the assignee who handed it to their own AI.
-     * Null for a first round, and for a round sent back before the board kept this.
+     * sent it back, the person who retried or restored it, or the assignee who handed it to their
+     * own AI. Null for a first round, and for a round sent back before the board kept this.
      */
     readonly roundRequester: (
       groupId: LanGroupId,
@@ -133,6 +174,9 @@ export class LanGroupBoard extends Context.Service<
     readonly readyAiTasks: (
       groupId: LanGroupId,
     ) => Effect.Effect<ReadonlyArray<LanGroupTask>, LanGroupError>;
+    readonly readyAiReviews: (
+      groupId: LanGroupId,
+    ) => Effect.Effect<ReadonlyArray<LanGroupReadyReview>, LanGroupError>;
     /**
      * Records what the AI reported for the task's current round and moves its column; a report
      * for an older round is ignored. Returns the task as it is now.
@@ -142,5 +186,11 @@ export class LanGroupBoard extends Context.Service<
       taskId: LanGroupTaskId,
       progress: LanGroupTaskProgress,
     ) => Effect.Effect<LanGroupTask, LanGroupError>;
+    /** The same for a review job, by its task id; the verdict, not the report, settles it. */
+    readonly applyReviewProgress: (
+      groupId: LanGroupId,
+      jobTaskId: LanGroupTaskId,
+      progress: LanGroupTaskProgress,
+    ) => Effect.Effect<void, LanGroupError>;
   }
 >()("t3/lanGroup/ports/LanGroupBoard") {}

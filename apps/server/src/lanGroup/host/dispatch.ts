@@ -63,6 +63,7 @@ const PERMISSIONS: { readonly [Type in LanGroupCommandType]: Rule } = {
   "profile.set": "any member",
   "task.complete": "the task's person",
   // The board checks the reviewer: its person, or for an AI's review its requester or the owner.
+  // It also checks who may edit a requirement or task: requester, requirement owner, group owner.
   "review.pass": "any member",
   "review.return": "any member",
   "ai.presence": "a desktop member, about its own AI",
@@ -80,6 +81,19 @@ const PERMISSIONS: { readonly [Type in LanGroupCommandType]: Rule } = {
   "task.remove": "any member",
   "task.update": "any member",
   "task.delete": "any member",
+  "task.restore": "any member",
+  "task.move": "any member",
+  "task.reorder": "any member",
+  "task.setReview": "any member",
+  "task.setWaitsOn": "any member",
+  "requirement.create": "any member",
+  "requirement.update": "any member",
+  "requirement.reorder": "any member",
+  "requirement.archive": "any member",
+  "requirement.restore": "any member",
+  "requirement.review": "any member",
+  "docLink.add": "any member",
+  "docLink.remove": "any member",
   "task-change.answer": "any member",
   "job-request.answer": "any member",
   "attachment.upload":
@@ -175,24 +189,24 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
     taskId: LanGroupTaskId,
   ) {
     const task = yield* board.getTask(caller.groupId, taskId);
-    if (
-      task.kind !== "work" ||
-      task.assignee.type !== "member" ||
-      task.assignee.memberId !== caller.memberId
-    ) {
+    if (task.assignee.type !== "member" || task.assignee.memberId !== caller.memberId) {
       return yield* forbidden("Only the person this task is for can do that.");
     }
   });
 
-  // A job id is `${taskId}#${round}`; the task says which AI, and so which machine, runs it.
+  // A job id is `${taskId}#${round}`; the task, or the review a review job is about, says which
+  // AI, and so which machine, runs it.
   const requireAiRunner = Effect.fn("LanGroupHost.requireAiRunner")(function* (
     caller: MemberState,
     jobId: LanGroupJobId,
   ) {
     const hash = jobId.lastIndexOf("#");
     if (hash <= 0) return yield* invalid("That is not a job of this group.");
-    const task = yield* board.getTask(caller.groupId, LanGroupTaskId.make(jobId.slice(0, hash)));
-    if (!runsAi(caller, task.assignee)) {
+    const assignee = yield* board.jobAssignee(
+      caller.groupId,
+      LanGroupTaskId.make(jobId.slice(0, hash)),
+    );
+    if (!runsAi(caller, assignee)) {
       return yield* forbidden("Only the machine running this AI can answer for its job.");
     }
   });
@@ -340,6 +354,19 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       case "task.handToAi":
       case "task.retry":
       case "task.remove":
+      case "task.restore":
+      case "task.move":
+      case "task.reorder":
+      case "task.setReview":
+      case "task.setWaitsOn":
+      case "requirement.create":
+      case "requirement.update":
+      case "requirement.reorder":
+      case "requirement.archive":
+      case "requirement.restore":
+      case "requirement.review":
+      case "docLink.add":
+      case "docLink.remove":
       case "job.delegate":
       case "job.review":
         return { result: yield* board.handleCommand({ groupId, memberId, isOwner }, command) };
@@ -500,7 +527,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
 
   const snapshot = Effect.fn("LanGroupHost.snapshot")(function* (caller: MemberState) {
     const view = yield* store.view(caller.groupId, caller.memberId);
-    const { tasks, drafts } = yield* board.snapshot(caller.groupId);
+    const { requirements, tasks, drafts } = yield* board.snapshot(caller.groupId);
     const jobRequestList = yield* jobRequests.list(caller.groupId);
     const taskChangeList = yield* taskChanges.list(caller.groupId);
     return {
@@ -508,6 +535,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       me: caller.memberId,
       members: view.members,
       messages: view.messages,
+      requirements,
       tasks,
       drafts,
       jobRequests: jobRequestList,

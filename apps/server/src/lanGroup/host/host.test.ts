@@ -125,7 +125,7 @@ const layerAi = Layer.mergeAll(
   ),
 );
 const layerBoard = Layer.mock(LanGroupBoard)({
-  snapshot: () => Effect.succeed({ tasks: [], drafts: [] }),
+  snapshot: () => Effect.succeed({ requirements: [], tasks: [], drafts: [] }),
   readyAiTasks: () => Effect.succeed([]),
 });
 
@@ -170,7 +170,10 @@ const buildNode = Effect.fn("test.buildNode")(function* (prefix: string, fakes?:
 /** A board whose tasks the test sets; only what the host reads of it. */
 const layerBoardWith = (tasks: Ref.Ref<ReadonlyArray<LanGroupTask>>) =>
   Layer.mock(LanGroupBoard)({
-    snapshot: () => Ref.get(tasks).pipe(Effect.map((current) => ({ tasks: current, drafts: [] }))),
+    snapshot: () =>
+      Ref.get(tasks).pipe(
+        Effect.map((current) => ({ requirements: [], tasks: current, drafts: [] })),
+      ),
   });
 
 const aiTaskInProgress = (
@@ -180,20 +183,22 @@ const aiTaskInProgress = (
 ): LanGroupTask => ({
   id: LanGroupTaskId.make("task-in-progress"),
   groupId,
-  requirement: null,
-  draftId: null,
+  requirementId: null,
   title: "Add Excel export",
   details: "",
   acceptanceCriteria: [],
-  kind: "work",
   assignee: { type: "member-ai", memberId },
+  review: { mode: "none" },
   waitsOn: [],
-  reviews: [],
   column: "doing",
   requestedBy,
   round: 0,
   returnReason: null,
   progress: null,
+  reviewRound: 0,
+  reviewProgress: null,
+  order: 0,
+  docLinks: [],
   sourceMessageId: null,
   createdAt: "2026-12-04T00:00:00.000Z",
   updatedAt: "2026-12-04T00:00:00.000Z",
@@ -1413,7 +1418,7 @@ it.live("a new task takes only its maker's unsent chat files, and then carries t
   const made: Array<LanGroupCommand> = [];
   // The board makes the task; the host checks and binds its files around that.
   const board = Layer.mock(LanGroupBoard)({
-    snapshot: () => Effect.succeed({ tasks: [], drafts: [] }),
+    snapshot: () => Effect.succeed({ requirements: [], tasks: [], drafts: [] }),
     readyAiTasks: () => Effect.succeed([]),
     handleCommand: (_caller, command) =>
       Effect.sync(() => {

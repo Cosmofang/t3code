@@ -13,8 +13,7 @@ import { ModelSelection } from "./modelSelection.ts";
 
 /**
  * LAN groups (局域网协作): a group lives on its owner's T3 server, see
- * docs/internals/lan-group-design.md. The four work lines build against this module: change it
- * only by adding optional fields, and list every change in the hand-off.
+ * docs/internals/lan-group-design.md. Host, members and browser pages run the same version.
  */
 
 export const LanGroupId = TrimmedNonEmptyString.pipe(Schema.brand("LanGroupId"));
@@ -41,9 +40,35 @@ export type LanGroupTaskChangeId = typeof LanGroupTaskChangeId.Type;
 /** Chosen by the sender of a command; the host answers a repeated id with the first result. */
 export const LanGroupRequestId = TrimmedNonEmptyString.pipe(Schema.brand("LanGroupRequestId"));
 export type LanGroupRequestId = typeof LanGroupRequestId.Type;
+export const LanGroupRequirementId = TrimmedNonEmptyString.pipe(
+  Schema.brand("LanGroupRequirementId"),
+);
+export type LanGroupRequirementId = typeof LanGroupRequirementId.Type;
+export const LanGroupDocLinkId = TrimmedNonEmptyString.pipe(Schema.brand("LanGroupDocLinkId"));
+export type LanGroupDocLinkId = typeof LanGroupDocLinkId.Type;
 
 export const lanGroupJobId = (taskId: LanGroupTaskId, round: number): LanGroupJobId =>
   LanGroupJobId.make(`${taskId}#${round}`);
+
+const REVIEW_JOB_PREFIX = "review:";
+/**
+ * What an AI reviewer's job carries as its task id: the task or requirement under review, so its
+ * job id (`review:${subject}#${reviewRound}`) never meets the work's own job id.
+ */
+export const lanGroupReviewJobTaskId = (
+  subject: LanGroupTaskId | LanGroupRequirementId,
+): LanGroupTaskId => LanGroupTaskId.make(`${REVIEW_JOB_PREFIX}${subject}`);
+/** The task or requirement a review job is about, or null for a work job's task id. */
+export const lanGroupReviewJobSubject = (jobTaskId: string): string | null =>
+  jobTaskId.startsWith(REVIEW_JOB_PREFIX) ? jobTaskId.slice(REVIEW_JOB_PREFIX.length) : null;
+/** `${taskId}#${round}`, the other way round. */
+export const parseLanGroupJobId = (jobId: string) => {
+  const hash = jobId.lastIndexOf("#");
+  return {
+    taskId: LanGroupTaskId.make(jobId.slice(0, Math.max(hash, 1))),
+    round: Number(jobId.slice(hash + 1)),
+  };
+};
 
 export const LAN_GROUP_NAME_MAX_LENGTH = 60;
 export const LAN_GROUP_MEMBER_NAME_MAX_LENGTH = 40;
@@ -219,7 +244,7 @@ export const LanGroupMessage = Schema.Struct({
 });
 export type LanGroupMessage = typeof LanGroupMessage.Type;
 
-/** work: something to do. review: a person or an AI checks the work tasks in `reviews`. */
+/** Drafts only: work is something to do; a review checks the work in `reviews`. */
 export const LanGroupTaskKind = Schema.Literals(["work", "review"]);
 export type LanGroupTaskKind = typeof LanGroupTaskKind.Type;
 
@@ -270,27 +295,116 @@ export const LanGroupTaskOrigin = Schema.Struct({
 });
 export type LanGroupTaskOrigin = typeof LanGroupTaskOrigin.Type;
 
+export const LAN_GROUP_DOC_LINKS_MAX = 20;
+const LAN_GROUP_DOC_LINK_TITLE_MAX_LENGTH = 200;
+const LAN_GROUP_DOC_LINK_URL_MAX_LENGTH = 2_000;
+
+const isHttpUrl = Schema.makeFilter(
+  (value: string) => {
+    try {
+      const { protocol } = new URL(value);
+      return protocol === "http:" || protocol === "https:";
+    } catch {
+      return false;
+    }
+  },
+  { expected: "an http or https link" },
+);
+export const LanGroupDocUrl = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(LAN_GROUP_DOC_LINK_URL_MAX_LENGTH),
+  isHttpUrl,
+);
+
+/** A document a requirement or task points at, e.g. a Feishu doc; children show their ancestors'. */
+export const LanGroupDocLink = Schema.Struct({
+  id: LanGroupDocLinkId,
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(LAN_GROUP_DOC_LINK_TITLE_MAX_LENGTH)),
+  url: LanGroupDocUrl,
+  /** Who keeps the document up to date. */
+  maintainerId: LanGroupMemberId,
+});
+export type LanGroupDocLink = typeof LanGroupDocLink.Type;
+
+/**
+ * Who checks a task's work once it is delivered. The reviewer is never the one who does the work
+ * (a member and that member's AI are different ones).
+ */
+export const LanGroupTaskReview = Schema.Union([
+  /** Its own reviewer passes or returns it. */
+  Schema.Struct({ mode: Schema.Literal("reviewer"), reviewer: LanGroupAssignee }),
+  /**
+   * Reviewed together with its parent: a task an AI handed out with the task it was handed out
+   * from, any other in its requirement's whole review once all such tasks there are delivered.
+   */
+  Schema.Struct({ mode: Schema.Literal("with-parent") }),
+  /** Delivered is done. Standalone tasks only. */
+  Schema.Struct({ mode: Schema.Literal("none") }),
+]);
+export type LanGroupTaskReview = typeof LanGroupTaskReview.Type;
+
+/**
+ * A requirement (`parentId` null), or a sub-requirement of one; sub-requirements go one level
+ * deep. Tasks sit under either, or stand alone.
+ */
+export const LanGroupRequirement = Schema.Struct({
+  id: LanGroupRequirementId,
+  groupId: LanGroupId,
+  parentId: Schema.NullOr(LanGroupRequirementId),
+  title: TrimmedNonEmptyString,
+  details: Schema.String,
+  requestedBy: LanGroupMemberId,
+  /** Answers for it; starts as its requester. */
+  ownerId: LanGroupMemberId,
+  /** Who new tasks under it go to unless the creator says otherwise; never applied later. */
+  defaultAssignee: Schema.NullOr(LanGroupAssignee),
+  /** Gives the whole review of its tasks that review with it. */
+  reviewer: LanGroupAssignee,
+  /** Sub-requirements only: sub-requirements of the same requirement that must pass first. */
+  waitsOn: Schema.Array(LanGroupRequirementId),
+  /** Its place among its siblings, from 0. */
+  order: NonNegativeInt,
+  docLinks: Schema.Array(LanGroupDocLink),
+  /** Counts the whole reviews: a return, or a change that reopens the review, starts the next. */
+  reviewRound: NonNegativeInt,
+  /** What an AI reviewer last reported for the whole review's current round. */
+  reviewProgress: Schema.NullOr(LanGroupTaskProgress),
+  draftId: Schema.NullOr(LanGroupDraftId),
+  sourceMessageId: Schema.NullOr(LanGroupMessageId),
+  /** Off the board with everything under it, until restored. */
+  archivedAt: Schema.NullOr(IsoDateTime),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type LanGroupRequirement = typeof LanGroupRequirement.Type;
+
 export const LanGroupTask = Schema.Struct({
   id: LanGroupTaskId,
   groupId: LanGroupId,
-  /** The requirement it is part of, e.g. 导出支持 Excel; the draft's title. */
-  requirement: Schema.NullOr(Schema.String),
-  draftId: Schema.NullOr(LanGroupDraftId),
+  /** Its requirement or sub-requirement; null for a standalone task. */
+  requirementId: Schema.NullOr(LanGroupRequirementId),
   title: TrimmedNonEmptyString,
   details: Schema.String,
   acceptanceCriteria: Schema.Array(Schema.String),
-  kind: LanGroupTaskKind,
   assignee: LanGroupAssignee,
-  /** Tasks that must be done first. A task under review is not done until its review passes. */
+  review: LanGroupTaskReview,
+  /**
+   * Tasks that must be done first. One reviewed together with this task only needs delivering,
+   * since they pass together.
+   */
   waitsOn: Schema.Array(LanGroupTaskId),
-  /** Review tasks only: the work tasks it checks. */
-  reviews: Schema.Array(LanGroupTaskId),
   column: BoardColumn,
   requestedBy: LanGroupMemberId,
-  /** Starts at 0; a returned review sends its work tasks to the next round. */
+  /** Starts at 0; a returned review or a retry sends the task to the next round. */
   round: NonNegativeInt,
   returnReason: Schema.NullOr(Schema.String),
   progress: Schema.NullOr(LanGroupTaskProgress),
+  /** Its own review's rounds: a return, a reviewer change or a reopened review starts the next. */
+  reviewRound: NonNegativeInt,
+  /** What an AI reviewer last reported for this task's review in `reviewRound`. */
+  reviewProgress: Schema.NullOr(LanGroupTaskProgress),
+  /** Its place among the tasks of its parent, from 0; separate from `waitsOn`. */
+  order: NonNegativeInt,
+  docLinks: Schema.Array(LanGroupDocLink),
   sourceMessageId: Schema.NullOr(LanGroupMessageId),
   /** Images and files that go to the AI with the task, from the message that asked for it. */
   attachments: Schema.optional(Schema.Array(LanGroupAttachment)),
@@ -308,7 +422,7 @@ export const LanGroupTask = Schema.Struct({
    * round, or after it declines, they can take it back or hand it to another AI.
    */
   handedOnBy: Schema.optional(Schema.NullOr(LanGroupMemberId)),
-  /** Taken off the board (removed or deleted, when nothing waits on it); never counts as done. */
+  /** Taken off the board until restored, keeping its rounds; never counts as done. */
   archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -530,6 +644,7 @@ export const LanGroupSnapshot = Schema.Struct({
   members: Schema.Array(LanGroupMember),
   /** The newest messages, oldest first. */
   messages: Schema.Array(LanGroupMessage),
+  requirements: Schema.Array(LanGroupRequirement),
   tasks: Schema.Array(LanGroupTask),
   drafts: Schema.Array(LanGroupDraft),
   /** Requests of AIs at work that are pending or were settled recently. */
@@ -550,6 +665,10 @@ export const LanGroupEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("member.upserted"), member: LanGroupMember }),
   Schema.Struct({ type: Schema.Literal("member.removed"), memberId: LanGroupMemberId }),
   Schema.Struct({ type: Schema.Literal("message.upserted"), message: LanGroupMessage }),
+  Schema.Struct({
+    type: Schema.Literal("requirement.upserted"),
+    requirement: LanGroupRequirement,
+  }),
   Schema.Struct({ type: Schema.Literal("task.upserted"), task: LanGroupTask }),
   Schema.Struct({ type: Schema.Literal("draft.upserted"), draft: LanGroupDraft }),
   /** Only to the member it is about. */
@@ -619,6 +738,13 @@ const LanGroupAttachmentIds = Schema.Array(LanGroupAttachmentId).check(
   Schema.isMaxLength(LAN_GROUP_MESSAGE_ATTACHMENTS_MAX),
 );
 
+/** What a doc link hangs on. */
+export const LanGroupDocLinkTarget = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("requirement"), requirementId: LanGroupRequirementId }),
+  Schema.Struct({ type: Schema.Literal("task"), taskId: LanGroupTaskId }),
+]);
+export type LanGroupDocLinkTarget = typeof LanGroupDocLinkTarget.Type;
+
 export const LanGroupCommand = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("message.send"),
@@ -646,18 +772,24 @@ export const LanGroupCommand = Schema.Union([
     groupAiTrustedDispatchers: Schema.optional(Schema.Array(LanGroupMemberId)),
     groupAiRequesterMayApprove: Schema.optional(Schema.Boolean),
   }),
-  // Any member
+  // Any member; under a requirement, only who may edit it
   Schema.Struct({
     type: Schema.Literal("task.create"),
     title: TrimmedNonEmptyString,
     details: Schema.String,
     acceptanceCriteria: Schema.Array(Schema.String),
-    assignee: LanGroupAssignee,
+    /** Left out: its requirement's default assignee, which it must then have. */
+    assignee: Schema.optional(LanGroupAssignee),
     /** e.g. "做完后交给…": the new task waits on these. */
     waitsOn: Schema.Array(LanGroupTaskId),
     attachmentIds: Schema.optional(LanGroupAttachmentIds),
-    /** Who accepts the work once it is delivered: a review task for them goes on the board too. */
-    reviewer: Schema.optional(LanGroupAssignee),
+    /** Its requirement or sub-requirement; left out or null: a standalone task. */
+    requirementId: Schema.optional(Schema.NullOr(LanGroupRequirementId)),
+    /**
+     * Left out: with its sub-requirement inside one, its requester directly under a
+     * requirement, none for a standalone task.
+     */
+    review: Schema.optional(LanGroupTaskReview),
   }),
   /** The assignee of a person's work task hands it to their own AI. Older clients send it. */
   Schema.Struct({
@@ -695,8 +827,104 @@ export const LanGroupCommand = Schema.Union([
     taskId: LanGroupTaskId,
     ...LanGroupTaskEdit.fields,
   }),
-  /** Its requester or the group owner takes such a task off the board, when nothing waits on it. */
+  /**
+   * Who may edit the task archives it (restorable), when nothing on the board waits on it and it
+   * is not under way or under review.
+   */
   Schema.Struct({ type: Schema.Literal("task.delete"), taskId: LanGroupTaskId }),
+  // Who may edit the task: its requester, its requirement's owner or requester, or the group owner
+  Schema.Struct({ type: Schema.Literal("task.restore"), taskId: LanGroupTaskId }),
+  /** Under another requirement or sub-requirement, or standalone (null). */
+  Schema.Struct({
+    type: Schema.Literal("task.move"),
+    taskId: LanGroupTaskId,
+    requirementId: Schema.NullOr(LanGroupRequirementId),
+  }),
+  /** Right after `afterId` among its parent's tasks; null puts it first. */
+  Schema.Struct({
+    type: Schema.Literal("task.reorder"),
+    taskId: LanGroupTaskId,
+    afterId: Schema.NullOr(LanGroupTaskId),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("task.setReview"),
+    taskId: LanGroupTaskId,
+    review: LanGroupTaskReview,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("task.setWaitsOn"),
+    taskId: LanGroupTaskId,
+    waitsOn: Schema.Array(LanGroupTaskId),
+  }),
+  /** Any member makes a requirement; a sub-requirement only who may edit its requirement. */
+  Schema.Struct({
+    type: Schema.Literal("requirement.create"),
+    parentId: Schema.NullOr(LanGroupRequirementId),
+    title: TrimmedNonEmptyString,
+    details: Schema.String,
+    /** Left out: the caller. */
+    ownerId: Schema.optional(LanGroupMemberId),
+    defaultAssignee: Schema.optional(Schema.NullOr(LanGroupAssignee)),
+    /** Left out: the caller. */
+    reviewer: Schema.optional(LanGroupAssignee),
+    waitsOn: Schema.optional(Schema.Array(LanGroupRequirementId)),
+  }),
+  // Who may edit it: its requester or owner, its requirement's, or the group owner
+  Schema.Struct({
+    type: Schema.Literal("requirement.update"),
+    requirementId: LanGroupRequirementId,
+    title: Schema.optional(TrimmedNonEmptyString),
+    details: Schema.optional(Schema.String),
+    ownerId: Schema.optional(LanGroupMemberId),
+    defaultAssignee: Schema.optional(Schema.NullOr(LanGroupAssignee)),
+    reviewer: Schema.optional(LanGroupAssignee),
+    waitsOn: Schema.optional(Schema.Array(LanGroupRequirementId)),
+  }),
+  /** Right after `afterId` among its siblings; null puts it first. */
+  Schema.Struct({
+    type: Schema.Literal("requirement.reorder"),
+    requirementId: LanGroupRequirementId,
+    afterId: Schema.NullOr(LanGroupRequirementId),
+  }),
+  /** Off the board with everything under it, when nothing outside it waits on it. */
+  Schema.Struct({
+    type: Schema.Literal("requirement.archive"),
+    requirementId: LanGroupRequirementId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("requirement.restore"),
+    requirementId: LanGroupRequirementId,
+  }),
+  /**
+   * Its reviewer's whole review, once every task reviewing with it is delivered: the tasks named
+   * in `returns` go back with their reason, every other delivered one passes.
+   */
+  Schema.Struct({
+    type: Schema.Literal("requirement.review"),
+    requirementId: LanGroupRequirementId,
+    returns: Schema.Array(
+      Schema.Struct({
+        taskId: LanGroupTaskId,
+        reason: TrimmedNonEmptyString.check(Schema.isMaxLength(LAN_GROUP_RETURN_REASON_MAX_LENGTH)),
+      }),
+    ),
+    /** The review round the verdict is about. */
+    expectedRound: Schema.optional(NonNegativeInt),
+  }),
+  /** Who may edit the requirement or task. */
+  Schema.Struct({
+    type: Schema.Literal("docLink.add"),
+    target: LanGroupDocLinkTarget,
+    title: LanGroupDocLink.fields.title,
+    url: LanGroupDocUrl,
+    /** Left out: the caller. */
+    maintainerId: Schema.optional(LanGroupMemberId),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("docLink.remove"),
+    target: LanGroupDocLinkTarget,
+    docLinkId: LanGroupDocLinkId,
+  }),
   /** A decider agrees to an AI's proposed task change, which is then made as them, or not. */
   Schema.Struct({
     type: Schema.Literal("task-change.answer"),
@@ -725,9 +953,9 @@ export const LanGroupCommand = Schema.Union([
     realName: Schema.NullOr(LanGroupMemberProfileField),
     jobTitle: Schema.NullOr(LanGroupMemberProfileField),
   }),
-  // The assignee of a person's work task; a review's person, or for an AI's review or one whose
-  // person left the group its requester or the group owner. `expectedRound`: the review's round
-  // the verdict is about, so one given on an older delivery is refused.
+  // `review.*`: its reviewer, or in the stead of an AI or a departed reviewer its requester or
+  // the group owner. A task reviewing with its parent task is settled with it; one in a whole
+  // review alone. `expectedRound`: the task's round the verdict is about.
   Schema.Struct({ type: Schema.Literal("task.complete"), taskId: LanGroupTaskId }),
   Schema.Struct({
     type: Schema.Literal("review.pass"),
@@ -824,11 +1052,10 @@ export const LanGroupCommandResult = Schema.Struct({
   attachmentId: Schema.optional(LanGroupAttachmentId),
   /** message.send */
   messageId: Schema.optional(LanGroupMessageId),
-  /**
-   * task.create (the work, then its review when one was asked for), job.delegate, and
-   * message.send with a work plan: the tasks created.
-   */
+  /** task.create, job.delegate, and message.send with a work plan: the tasks created. */
   taskIds: Schema.optional(Schema.Array(LanGroupTaskId)),
+  requirementId: Schema.optional(LanGroupRequirementId),
+  docLinkId: Schema.optional(LanGroupDocLinkId),
   /** task-change.propose */
   proposalId: Schema.optional(LanGroupTaskChangeId),
 });
@@ -1016,6 +1243,389 @@ export const LanGroupPersonalAiAnswerInput = Schema.Struct({
   answers: Schema.Record(Schema.String, Schema.Array(Schema.String)),
 });
 export type LanGroupPersonalAiAnswerInput = typeof LanGroupPersonalAiAnswerInput.Type;
+
+/**
+ * Derived board state, the same for the host's rules, the web board and the group AI's prompt.
+ * Build the index once per snapshot; it caches each task's review unit.
+ */
+export interface LanGroupBoardIndex {
+  readonly tasks: ReadonlyMap<string, LanGroupTask>;
+  readonly requirements: ReadonlyMap<string, LanGroupRequirement>;
+  /** When known, a status can say a task's person left or its AI is not offered. */
+  readonly members: ReadonlyArray<LanGroupMember> | null;
+  readonly units: Map<string, LanGroupReviewUnit>;
+}
+
+export function lanGroupBoardIndex(board: {
+  readonly tasks: ReadonlyArray<LanGroupTask>;
+  readonly requirements: ReadonlyArray<LanGroupRequirement>;
+  readonly members?: ReadonlyArray<LanGroupMember> | undefined;
+}): LanGroupBoardIndex {
+  return {
+    tasks: new Map(board.tasks.map((task) => [task.id, task])),
+    requirements: new Map(board.requirements.map((entry) => [entry.id, entry])),
+    members: board.members ?? null,
+    units: new Map(),
+  };
+}
+
+export const lanGroupAssigneeKey = (assignee: LanGroupAssignee) =>
+  assignee.type === "group-ai" ? "group-ai" : `${assignee.type}:${assignee.memberId}`;
+
+/** Whether a requirement is off the board, by itself or with the requirement above it. */
+export function lanGroupRequirementArchived(
+  requirementId: string,
+  index: LanGroupBoardIndex,
+): boolean {
+  const requirement = index.requirements.get(requirementId);
+  if (requirement === undefined) return false;
+  if (requirement.archivedAt !== null) return true;
+  return (
+    requirement.parentId !== null &&
+    (index.requirements.get(requirement.parentId)?.archivedAt ?? null) !== null
+  );
+}
+
+export const lanGroupTaskArchived = (task: LanGroupTask, index: LanGroupBoardIndex) =>
+  task.archivedAt != null ||
+  (task.requirementId !== null && lanGroupRequirementArchived(task.requirementId, index));
+
+/** Who reviews a task, and so which tasks pass together; `none`: delivered is done. */
+export type LanGroupReviewUnit =
+  | { readonly type: "none" }
+  | {
+      readonly type: "task";
+      readonly taskId: LanGroupTaskId;
+      readonly reviewer: LanGroupAssignee;
+    }
+  | {
+      readonly type: "requirement";
+      readonly requirementId: LanGroupRequirementId;
+      readonly reviewer: LanGroupAssignee;
+    };
+
+export const lanGroupReviewUnitKey = (unit: LanGroupReviewUnit) =>
+  unit.type === "none"
+    ? "none"
+    : unit.type === "task"
+      ? `task:${unit.taskId}`
+      : `requirement:${unit.requirementId}`;
+
+export function lanGroupReviewUnit(
+  task: LanGroupTask,
+  index: LanGroupBoardIndex,
+): LanGroupReviewUnit {
+  const cached = index.units.get(task.id);
+  if (cached !== undefined) return cached;
+  let current = task;
+  let unit: LanGroupReviewUnit | null = null;
+  // Hand-off chains are at most LAN_GROUP_DELEGATION_MAX_DEPTH long.
+  for (let depth = 0; unit === null && depth <= LAN_GROUP_DELEGATION_MAX_DEPTH; depth++) {
+    const review = current.review;
+    if (review.mode === "none") unit = { type: "none" };
+    else if (review.mode === "reviewer") {
+      unit = { type: "task", taskId: current.id, reviewer: review.reviewer };
+    } else {
+      const parent =
+        current.origin == null ? undefined : index.tasks.get(current.origin.parentTaskId);
+      if (parent !== undefined && parent.archivedAt == null) {
+        current = parent;
+        continue;
+      }
+      const requirement =
+        current.requirementId === null ? undefined : index.requirements.get(current.requirementId);
+      if (requirement === undefined) break;
+      unit = {
+        type: "requirement",
+        requirementId: requirement.id,
+        reviewer: requirement.reviewer,
+      };
+    }
+  }
+  // Reviewing with a parent that is gone still needs a reviewer, never done unchecked.
+  const resolved = unit ?? {
+    type: "task",
+    taskId: current.id,
+    reviewer: { type: "member", memberId: current.requestedBy },
+  };
+  index.units.set(task.id, resolved);
+  return resolved;
+}
+
+/** The tasks still on the board that a review settles together. */
+export function lanGroupReviewUnitTasks(
+  unit: LanGroupReviewUnit,
+  index: LanGroupBoardIndex,
+): Array<LanGroupTask> {
+  if (unit.type === "none") return [];
+  const key = lanGroupReviewUnitKey(unit);
+  return [...index.tasks.values()].filter(
+    (task) =>
+      !lanGroupTaskArchived(task, index) &&
+      lanGroupReviewUnitKey(lanGroupReviewUnit(task, index)) === key,
+  );
+}
+
+const isDelivered = (task: LanGroupTask) => task.column === "review" || task.column === "done";
+
+/** Whether the reviewer can give a verdict: everything it settles together is delivered. */
+export function lanGroupReviewOpen(unit: LanGroupReviewUnit, index: LanGroupBoardIndex): boolean {
+  if (unit.type === "requirement" && lanGroupRequirementArchived(unit.requirementId, index)) {
+    return false;
+  }
+  const tasks = lanGroupReviewUnitTasks(unit, index);
+  return tasks.every(isDelivered) && tasks.some((task) => task.column === "review");
+}
+
+/**
+ * Whether a task's wait on another lets it go ahead: that one is done, or delivered and reviewed
+ * together with this one, which would otherwise wait for a review that waits for it.
+ */
+function lanGroupWaitMet(task: LanGroupTask, waitedId: string, index: LanGroupBoardIndex): boolean {
+  const other = index.tasks.get(waitedId);
+  if (other === undefined || other.column === "done") return true;
+  if (other.column !== "review" || lanGroupTaskArchived(other, index)) return false;
+  const unit = lanGroupReviewUnit(task, index);
+  return (
+    unit.type !== "none" &&
+    lanGroupReviewUnitKey(unit) === lanGroupReviewUnitKey(lanGroupReviewUnit(other, index))
+  );
+}
+
+/** The tasks under a requirement and its sub-requirements, or under one sub-requirement. */
+export function lanGroupRequirementTasks(
+  requirementId: string,
+  index: LanGroupBoardIndex,
+): Array<LanGroupTask> {
+  return [...index.tasks.values()]
+    .filter(
+      (task) =>
+        task.requirementId !== null &&
+        (task.requirementId === requirementId ||
+          index.requirements.get(task.requirementId)?.parentId === requirementId),
+    )
+    .sort((a, b) => a.order - b.order);
+}
+
+/** A requirement passes once every task under it is done; waiting on it ends then. */
+const lanGroupRequirementPassed = (requirementId: string, index: LanGroupBoardIndex) =>
+  lanGroupRequirementTasks(requirementId, index).every(
+    (task) => task.column === "done" || lanGroupTaskArchived(task, index),
+  );
+
+export type LanGroupWaitRef =
+  | { readonly type: "task"; readonly taskId: LanGroupTaskId }
+  | { readonly type: "requirement"; readonly requirementId: LanGroupRequirementId };
+
+/** What still holds a task back: its own waits, and its sub-requirement's. */
+export function lanGroupTaskWaits(
+  task: LanGroupTask,
+  index: LanGroupBoardIndex,
+): Array<LanGroupWaitRef> {
+  const waits: Array<LanGroupWaitRef> = task.waitsOn
+    .filter((id) => !lanGroupWaitMet(task, id, index))
+    .map((taskId) => ({ type: "task", taskId }));
+  const requirement =
+    task.requirementId === null ? undefined : index.requirements.get(task.requirementId);
+  for (const requirementId of requirement?.waitsOn ?? []) {
+    if (!lanGroupRequirementPassed(requirementId, index)) {
+      waits.push({ type: "requirement", requirementId });
+    }
+  }
+  return waits;
+}
+
+export type LanGroupBlockReason =
+  /** Its person left the group, or its AI's owner left or does not offer the AI. */
+  | { readonly type: "cannot-start"; readonly who: LanGroupAssignee }
+  | { readonly type: "failed"; readonly summary: string | null }
+  | { readonly type: "declined" }
+  | { readonly type: "waits"; readonly on: ReadonlyArray<LanGroupWaitRef> };
+
+export type LanGroupTaskStatus =
+  /** Its AI has not taken the round yet, or its person has not done it yet. */
+  | { readonly type: "waiting-accept"; readonly by: LanGroupAssignee }
+  | { readonly type: "doing"; readonly by: LanGroupAssignee }
+  | { readonly type: "blocked"; readonly reason: LanGroupBlockReason }
+  /** open: everything reviewed with it is delivered, so the reviewer can give a verdict. */
+  | { readonly type: "awaiting-review"; readonly by: LanGroupAssignee; readonly open: boolean }
+  | { readonly type: "done" }
+  | { readonly type: "archived" };
+
+const roundStage = (progress: LanGroupTaskProgress | null, round: number) =>
+  progress !== null && progress.round === round ? progress.stage : null;
+
+const cannotStart = (assignee: LanGroupAssignee, index: LanGroupBoardIndex) => {
+  if (index.members === null || assignee.type === "group-ai") return false;
+  const member = index.members.find((entry) => entry.id === assignee.memberId);
+  return member === undefined || (assignee.type === "member-ai" && member.ai === null);
+};
+
+export function lanGroupTaskStatus(
+  task: LanGroupTask,
+  index: LanGroupBoardIndex,
+): LanGroupTaskStatus {
+  if (lanGroupTaskArchived(task, index)) return { type: "archived" };
+  switch (task.column) {
+    case "done":
+      return { type: "done" };
+    case "review": {
+      const unit = lanGroupReviewUnit(task, index);
+      return unit.type === "none"
+        ? { type: "done" }
+        : { type: "awaiting-review", by: unit.reviewer, open: lanGroupReviewOpen(unit, index) };
+    }
+    case "doing":
+      return { type: "doing", by: task.assignee };
+  }
+  const stage = roundStage(task.progress, task.round);
+  if (stage === "failed") {
+    return { type: "blocked", reason: { type: "failed", summary: task.progress?.summary ?? null } };
+  }
+  if (stage === "declined") return { type: "blocked", reason: { type: "declined" } };
+  if (cannotStart(task.assignee, index)) {
+    return { type: "blocked", reason: { type: "cannot-start", who: task.assignee } };
+  }
+  const waits = lanGroupTaskWaits(task, index);
+  if (waits.length > 0) return { type: "blocked", reason: { type: "waits", on: waits } };
+  if (task.assignee.type !== "member" && task.progress?.round === task.round) {
+    if (task.progress.accepted === true) return { type: "doing", by: task.assignee };
+  }
+  return { type: "waiting-accept", by: task.assignee };
+}
+
+/** The one thing a requirement waits on most, as its card's "waiting on whom" line. */
+export type LanGroupWaitingOn =
+  | {
+      readonly type: "blocked";
+      readonly taskId: LanGroupTaskId;
+      readonly reason: Exclude<LanGroupBlockReason, { readonly type: "waits" }>;
+    }
+  | { readonly type: "review"; readonly by: LanGroupAssignee; readonly taskId: LanGroupTaskId }
+  | { readonly type: "accept"; readonly by: LanGroupAssignee; readonly taskId: LanGroupTaskId }
+  | { readonly type: "doing"; readonly by: LanGroupAssignee; readonly taskId: LanGroupTaskId }
+  | { readonly type: "waits"; readonly on: LanGroupWaitRef; readonly taskId: LanGroupTaskId };
+
+export interface LanGroupRollup {
+  /** Tasks still on the board, and how many are in each state. */
+  readonly total: number;
+  readonly waitingAccept: number;
+  readonly doing: number;
+  readonly blocked: number;
+  readonly awaitingReview: number;
+  readonly done: number;
+  /** Where its card goes on a four-column board. */
+  readonly column: BoardColumn;
+  readonly waitingOn: LanGroupWaitingOn | null;
+}
+
+/** A rollup of some tasks, e.g. `lanGroupRequirementTasks` of a requirement, or only mine. */
+export function lanGroupRollup(
+  tasks: ReadonlyArray<LanGroupTask>,
+  index: LanGroupBoardIndex,
+): LanGroupRollup {
+  const statuses = tasks.flatMap((task) => {
+    const status = lanGroupTaskStatus(task, index);
+    return status.type === "archived" ? [] : [{ task, status }];
+  });
+  const count = (type: LanGroupTaskStatus["type"]) =>
+    statuses.filter((entry) => entry.status.type === type).length;
+  const rollup = {
+    total: statuses.length,
+    waitingAccept: count("waiting-accept"),
+    doing: count("doing"),
+    blocked: count("blocked"),
+    awaitingReview: count("awaiting-review"),
+    done: count("done"),
+  };
+  const column: BoardColumn =
+    rollup.total === 0
+      ? "todo"
+      : rollup.done === rollup.total
+        ? "done"
+        : rollup.done + rollup.awaitingReview === rollup.total
+          ? "review"
+          : rollup.doing + rollup.awaitingReview + rollup.done > 0
+            ? "doing"
+            : "todo";
+  const waitingOn = (): LanGroupWaitingOn | null => {
+    for (const { task, status } of statuses) {
+      if (status.type === "blocked" && status.reason.type !== "waits") {
+        return { type: "blocked", taskId: task.id, reason: status.reason };
+      }
+    }
+    for (const { task, status } of statuses) {
+      if (status.type === "awaiting-review" && status.open) {
+        return { type: "review", by: status.by, taskId: task.id };
+      }
+    }
+    for (const { task, status } of statuses) {
+      if (status.type === "waiting-accept")
+        return { type: "accept", by: status.by, taskId: task.id };
+    }
+    for (const { task, status } of statuses) {
+      if (status.type === "doing") return { type: "doing", by: status.by, taskId: task.id };
+    }
+    for (const { task, status } of statuses) {
+      if (status.type === "blocked" && status.reason.type === "waits") {
+        const on = status.reason.on[0];
+        if (on !== undefined) return { type: "waits", on, taskId: task.id };
+      }
+    }
+    return null;
+  };
+  return { ...rollup, column, waitingOn: waitingOn() };
+}
+
+/** "订单支持 Excel 导出 · 导出功能": a requirement's title, after its requirement's for a sub-requirement. */
+export function lanGroupRequirementPath(
+  requirementId: string | null,
+  index: LanGroupBoardIndex,
+): string | null {
+  const requirement = requirementId === null ? undefined : index.requirements.get(requirementId);
+  if (requirement === undefined) return null;
+  const parent =
+    requirement.parentId === null ? undefined : index.requirements.get(requirement.parentId);
+  return parent === undefined ? requirement.title : `${parent.title} · ${requirement.title}`;
+}
+
+export interface LanGroupInheritedDocLink {
+  readonly link: LanGroupDocLink;
+  readonly from: LanGroupDocLinkTarget;
+}
+
+/**
+ * The doc links of what a requirement or task sits under, outermost first: the requirement, the
+ * sub-requirement, then for a task an AI handed out the tasks it came from.
+ */
+export function lanGroupInheritedDocLinks(
+  target: LanGroupDocLinkTarget,
+  index: LanGroupBoardIndex,
+): Array<LanGroupInheritedDocLink> {
+  const fromTasks: Array<LanGroupInheritedDocLink> = [];
+  let requirementId: string | null = null;
+  if (target.type === "task") {
+    let task = index.tasks.get(target.taskId);
+    requirementId = task?.requirementId ?? null;
+    for (let depth = 0; task?.origin != null && depth < LAN_GROUP_DELEGATION_MAX_DEPTH; depth++) {
+      task = index.tasks.get(task.origin.parentTaskId);
+      if (task === undefined) break;
+      const from = { type: "task", taskId: task.id } as const;
+      fromTasks.unshift(...task.docLinks.map((link) => ({ link, from })));
+    }
+  } else {
+    requirementId = index.requirements.get(target.requirementId)?.parentId ?? null;
+  }
+  const fromRequirements: Array<LanGroupInheritedDocLink> = [];
+  for (let depth = 0; requirementId !== null && depth < 2; depth++) {
+    const requirement = index.requirements.get(requirementId);
+    if (requirement === undefined) break;
+    const from = { type: "requirement", requirementId: requirement.id } as const;
+    fromRequirements.unshift(...requirement.docLinks.map((link) => ({ link, from })));
+    requirementId = requirement.parentId;
+  }
+  return [...fromRequirements, ...fromTasks];
+}
 
 export class LanGroupError extends Schema.TaggedError<LanGroupError>()("LanGroupError", {
   message: Schema.String,

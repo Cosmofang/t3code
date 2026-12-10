@@ -578,13 +578,22 @@ it.live("张三 and 李四 split, build, return and pass Excel export on two mac
       };
       const code = byTitle("改导出代码");
       const tests = byTitle("补导出测试");
-      const check = byTitle("验收导出");
-      expect([tests.waitsOn, check.waitsOn, check.reviews]).toEqual([
-        [code.id],
-        [tests.id],
-        [tests.id],
+      // One requirement; the draft's review becomes the reviewer of the work it checks, and work
+      // nobody reviewed in the draft is reviewed by its requester.
+      expect(board.requirements.map((entry) => [entry.title, entry.draftId])).toEqual([
+        [REQUIREMENT, draft.id],
       ]);
-      expect([tests.column, check.column]).toEqual(["todo", "todo"]);
+      expect(board.tasks).toHaveLength(2);
+      expect([code.requirementId, tests.requirementId]).toEqual([
+        board.requirements[0]!.id,
+        board.requirements[0]!.id,
+      ]);
+      expect([tests.waitsOn, code.review, tests.review]).toEqual([
+        [code.id],
+        { mode: "reviewer", reviewer: { type: "member", memberId: owner } },
+        { mode: "reviewer", reviewer: { type: "member", memberId: lisi } },
+      ]);
+      expect(tests.column).toBe("todo");
 
       // The thread reports it started only once it was launched.
       yield* untilTask(host, groupId, code.id, "the code task started", (task) => {
@@ -625,19 +634,22 @@ it.live("张三 and 李四 split, build, return and pass Excel export on two mac
       });
 
       yield* finishRun(zhang, codeThread, "导出已支持 Excel。");
-      // No review covers the code task, so it is done, and the test task is let go.
-      const codeDone = yield* untilTask(
+      // 张三 reviews the code task; once he passes it, the test task is let go.
+      const codeDelivered = yield* untilTask(
         host,
         groupId,
         code.id,
-        "the code task done",
-        (task) => task.column === "done",
+        "the code task waiting for review",
+        (task) => task.column === "review",
       );
-      expect(codeDone.progress).toMatchObject({
+      expect(codeDelivered.progress).toMatchObject({
         stage: "awaiting-review",
         summary: "导出已支持 Excel。",
         checks: "passing",
       });
+
+      yield* send(host, groupId, { type: "review.pass", taskId: code.id });
+      expect(taskIn(yield* viewOf(host, groupId), code.id).column).toBe("done");
 
       // 5. 李四's AI gets the job over the TLS link, takes it (张三 asked), and starts once from
       // the group AI's branch.
@@ -704,11 +716,10 @@ it.live("张三 and 李四 split, build, return and pass Excel export on two mac
         summary: "三组测试都加好了。",
         branch: "t3code/export-tests",
       });
-      expect(taskIn(yield* viewOf(host, groupId), check.id).column).toBe("review");
       yield* untilTask(
         member,
         groupId,
-        check.id,
+        tests.id,
         "the review ready on 李四's screen",
         (task) => task.column === "review",
       );
@@ -717,7 +728,7 @@ it.live("张三 and 李四 split, build, return and pass Excel export on two mac
       // for by 李四 himself.
       yield* send(member, groupId, {
         type: "review.return",
-        taskId: check.id,
+        taskId: tests.id,
         reason: RETURN_REASON,
       });
       const sentBack = yield* waitFor(
@@ -778,15 +789,13 @@ it.live("张三 and 李四 split, build, return and pass Excel export on two mac
         stage: "awaiting-review",
         summary: "金额改成保留两位小数了。",
       });
-      expect(taskIn(yield* viewOf(host, groupId), check.id).column).toBe("review");
 
       // 7. 李四 passes it: everything is done, and each AI task kept its one progress card.
-      yield* send(member, groupId, { type: "review.pass", taskId: check.id });
+      yield* send(member, groupId, { type: "review.pass", taskId: tests.id });
       const finished = yield* viewOf(host, groupId);
       expect(finished.tasks.map((task) => [task.title, task.column])).toEqual([
         ["改导出代码", "done"],
         ["补导出测试", "done"],
-        ["验收导出", "done"],
       ]);
       expect(progressCards(finished)).toEqual([
         [{ type: "group-ai" }, code.id],
