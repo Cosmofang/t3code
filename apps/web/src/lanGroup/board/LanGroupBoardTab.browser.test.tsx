@@ -17,6 +17,7 @@ import { act, render } from "../../../test/render";
 import { createFakeLanGroupClient } from "../client/fakeClient";
 import { setLanGroupClientForTesting, useLanGroupView } from "../client/hooks";
 import type { LanGroupClient } from "../client/LanGroupClient";
+import type { LanGroupBoardSelection } from "../slots";
 import { LanGroupBoardTab } from "./LanGroupBoardTab";
 
 const GROUP = "group-export" as LanGroupId;
@@ -90,6 +91,8 @@ interface FakeGroup extends Disposable {
   readonly push: (event: LanGroupEvent) => Promise<void>;
   /** Commands the fake host does not act on, as the page sent them. */
   readonly sent: Array<LanGroupCommand>;
+  /** Every command the page sent, acted on or not. */
+  readonly seen: Array<LanGroupCommand>;
 }
 
 /** The fake host leaves these to the test: it records them, and adds a task for task.create. */
@@ -117,6 +120,7 @@ function fakeGroup(
   const tasks = new Map<string, LanGroupTask>();
   const listeners = new Set<(item: LanGroupStreamItem) => void>();
   const sent: Array<LanGroupCommand> = [];
+  const seen: Array<LanGroupCommand> = [];
   let seq = 1_000;
   const push = (event: LanGroupEvent) =>
     act(() => {
@@ -126,6 +130,7 @@ function fakeGroup(
   const watched: LanGroupClient = {
     ...client,
     command: async (groupId, command) => {
+      seen.push(command);
       if (!RECORDED.has(command.type)) return client.command(groupId, command);
       sent.push(command);
       if (command.type !== "task.create") return {};
@@ -180,6 +185,7 @@ function fakeGroup(
     task: (taskId) => tasks.get(taskId) as LanGroupTask,
     push,
     sent,
+    seen,
     [Symbol.dispose]() {
       setLanGroupClientForTesting(null);
       localStorage.removeItem("t3.lanGroup.fakeAs");
@@ -187,20 +193,42 @@ function fakeGroup(
   };
 }
 
-function Board({ initial }: { readonly initial: LanGroupTaskId | null }) {
+function Board({ initial }: { readonly initial: LanGroupTaskId | LanGroupBoardSelection | null }) {
   const view = useLanGroupView(GROUP);
-  const [selected, setSelected] = useState(initial);
+  const [selected, setSelected] = useState<LanGroupBoardSelection | null>(
+    typeof initial === "string" ? { type: "task", taskId: initial } : initial,
+  );
   return (
     <div className="flex h-[820px] w-[1180px]">
-      <LanGroupBoardTab
-        groupId={GROUP}
-        view={view}
-        selectedTaskId={selected}
-        onSelectTask={setSelected}
-      />
+      <LanGroupBoardTab groupId={GROUP} view={view} selected={selected} onSelect={setSelected} />
     </div>
   );
 }
+
+/** The fake group's own board: requirements with sub-requirements, and standalone tasks. */
+const asIs = (tasks: ReadonlyArray<LanGroupTask>) => tasks;
+
+/** 导出功能's tasks all delivered, so 李四 can give its whole review. */
+const exportDelivered = (tasks: ReadonlyArray<LanGroupTask>) =>
+  tasks.map((task) =>
+    task.requirementId === "req-excel-export" && task.column !== "done"
+      ? {
+          ...task,
+          column: "review" as const,
+          progress:
+            task.id === TESTS && task.progress !== null
+              ? {
+                  ...task.progress,
+                  stage: "awaiting-review" as const,
+                  checks: "passing" as const,
+                  summary: "补齐了三组测试。",
+                }
+              : task.progress,
+        }
+      : task,
+  );
+
+const detail = () => page.getByRole("complementary", { name: "Details" });
 
 describe("LanGroupBoardTab", () => {
   it("draws the board of prototype 02 and opens a task's detail", async () => {
@@ -208,15 +236,12 @@ describe("LanGroupBoardTab", () => {
     await page.viewport(1240, 860);
     await using screen = await render(<Board initial={null} />);
 
-    await expect.element(screen.getByText("2 / 4 done")).toBeVisible();
-    await expect.element(screen.getByText("Waits for “补导出测试” to finish")).toBeVisible();
-    await expect.element(screen.getByText("李四's AI")).toBeVisible();
-    await expect.element(screen.getByText("Group AI")).toBeVisible();
-    await expect.element(screen.getByText("No earlier tasks")).toBeVisible();
-    // 张三 does not review; the open-review hint is the reviewer's.
-    expect(screen.container.textContent).not.toContain("Open the review");
+    const doing = page.getByRole("region", { name: "In progress" });
+    await expect.element(doing.getByText("李四's AI does it · 李四 reviews")).toBeVisible();
+    const todo = page.getByRole("region", { name: "To do" });
+    await expect.element(todo.getByText("Waits for “补导出测试”")).toBeVisible();
 
-    await screen.getByText("补导出测试", { exact: true }).click();
+    await doing.getByText("补导出测试", { exact: true }).click();
     await expect.element(screen.getByText("Task details")).toBeVisible();
     await expect.element(screen.getByText("#43 · 补导出测试")).toBeVisible();
     await expect.element(screen.getByText("Checks running")).toBeVisible();
@@ -267,15 +292,14 @@ describe("LanGroupBoardTab", () => {
     await page.viewport(1240, 860);
     await using screen = await render(<Board initial={TESTS} />);
 
-    await expect.element(screen.getByText("Open the review")).toBeVisible();
+    const review = page.getByRole("region", { name: "To review" });
+    await expect.element(review.getByText("Waits for your review")).toBeVisible();
     await expect.element(screen.getByText("Checks passed")).toBeVisible();
-    // Not on the group port's page, so the screenshot shows by name.
+    // The demo data has no files, so the screenshot shows by name, as in the chat.
     await expect.element(screen.getByText("订单导出.png")).toBeVisible();
     await page.getByRole("button", { name: "Pass", exact: true }).click();
 
-    await expect.element(screen.getByText("3 / 4 done")).toBeVisible();
-    const done = page.getByRole("region", { name: "Done" });
-    await expect.element(done.getByText("补导出测试", { exact: true })).toBeInTheDocument();
+    await expect.element(detail().getByText("Done", { exact: true }).first()).toBeVisible();
     await expect
       .element(page.getByRole("button", { name: "Pass", exact: true }))
       .not.toBeInTheDocument();
@@ -298,9 +322,7 @@ describe("LanGroupBoardTab", () => {
       )
       .toBeVisible();
     // The AI's work goes back to do with the reason for its next round.
-    const todo = page.getByRole("region", { name: "To do" });
-    await expect.element(todo.getByText("补导出测试", { exact: true })).toBeInTheDocument();
-    await expect.element(screen.getByText("Sent back, round 2")).toBeVisible();
+    await expect.element(screen.getByText("Round 2")).toBeVisible();
     await expect.element(screen.getByText("Why it was sent back")).toBeVisible();
     await expect
       .element(page.getByRole("button", { name: "Pass", exact: true }))
@@ -330,10 +352,12 @@ describe("LanGroupBoardTab", () => {
     await page.viewport(1240, 860);
     await using screen = await render(<Board initial={null} />);
 
-    await page.getByRole("button", { name: "New task" }).click();
+    await page.getByRole("button", { name: "New" }).click();
+    await page.getByRole("menuitem", { name: "Task…" }).click();
     await page.getByRole("textbox", { name: "Title" }).fill("发布 Excel 导出");
     await page.getByRole("textbox", { name: "Done when" }).fill("打好标签\n\n通知财务");
     await page.getByRole("button", { name: "Add task" }).click();
+    // A standalone task its requester reviews.
     expect(group.sent[0]).toEqual({
       type: "task.create",
       title: "发布 Excel 导出",
@@ -341,6 +365,8 @@ describe("LanGroupBoardTab", () => {
       acceptanceCriteria: ["打好标签", "通知财务"],
       assignee: { type: "group-ai" },
       waitsOn: [],
+      requirementId: null,
+      review: { mode: "reviewer", reviewer: { type: "member", memberId: "member-zhangsan" } },
     });
     // The new task's detail opens.
     await expect.element(screen.getByRole("heading", { name: "发布 Excel 导出" })).toBeVisible();
@@ -364,7 +390,8 @@ describe("LanGroupBoardTab", () => {
     await page.viewport(1240, 860);
     await using _screen = await render(<Board initial={null} />);
 
-    await page.getByRole("button", { name: "New task" }).click();
+    await page.getByRole("button", { name: "New" }).click();
+    await page.getByRole("menuitem", { name: "Task…" }).click();
     await page.getByRole("textbox", { name: "Title" }).fill("写发布说明");
     await page.getByRole("combobox", { name: "Who accepts the work" }).click();
     await expect.element(page.getByRole("option", { name: "Group AI" })).not.toBeInTheDocument();
@@ -549,5 +576,165 @@ describe("LanGroupBoardTab", () => {
       .element(screen.getByText("Who it is for can only change before it starts."))
       .toBeVisible();
     expect(group.sent).toEqual([]);
+  });
+
+  it("puts one card per requirement in its column, with what matters most on its face", async () => {
+    using _group = fakeGroup("zhangsan", false, asIs, asIs);
+    await page.viewport(1240, 860);
+    await using _screen = await render(<Board initial={null} />);
+
+    const todo = page.getByRole("region", { name: "To do" });
+    const doing = page.getByRole("region", { name: "In progress" });
+    const done = page.getByRole("region", { name: "Done" });
+    await expect.element(doing.getByText("订单支持 Excel 导出", { exact: true })).toBeVisible();
+    await expect.element(doing.getByText("2/6")).toBeVisible();
+    await expect.element(doing.getByText("3 docs")).toBeVisible();
+    // Its two rows: a sub-requirement waiting for the group AI, one waiting on the other.
+    await expect.element(doing.getByText("导出功能 · Sub-requirement")).toBeVisible();
+    await expect.element(doing.getByText("Waits for “导出功能”")).toBeVisible();
+    await expect.element(doing.getByText("All 6 tasks")).toBeVisible();
+    // 小王 offers no AI, so the login page is stuck: one red line.
+    await expect.element(todo.getByText("登录页改版", { exact: true })).toBeVisible();
+    await expect.element(todo.getByText("小王's AI can't start work")).toBeVisible();
+    // Standalone tasks get their own cards.
+    await expect.element(todo.getByText("整理财务部历史 CSV 样本")).toBeVisible();
+    await expect.element(done.getByText("修复 CSV 表头乱码")).toBeVisible();
+  });
+
+  it("filters to my cards and to what waits for my review, which opens the whole review", async () => {
+    using _group = fakeGroup("lisi", false, exportDelivered, asIs);
+    await page.viewport(1240, 860);
+    await using screen = await render(<Board initial={null} />);
+
+    await expect.element(screen.getByText("修复 CSV 表头乱码")).toBeVisible();
+    await page.getByRole("button", { name: "Mine" }).click();
+    await expect.element(screen.getByText("登录页改版", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("修复 CSV 表头乱码")).not.toBeInTheDocument();
+
+    await page.getByRole("button", { name: "For my review 1" }).click();
+    await expect.element(screen.getByText("登录页改版", { exact: true })).not.toBeInTheDocument();
+    await screen.getByText("订单支持 Excel 导出", { exact: true }).click();
+    await expect
+      .element(detail().getByRole("heading", { name: "导出功能 · Whole review" }))
+      .toBeVisible();
+  });
+
+  it("passes a sub-requirement's whole review, and shows it to others without the buttons", async () => {
+    const review: LanGroupBoardSelection = {
+      type: "review",
+      requirementId: "req-excel-export" as never,
+    };
+    {
+      using _group = fakeGroup("zhangsan", false, exportDelivered, asIs);
+      await page.viewport(1240, 860);
+      await using screen = await render(<Board initial={review} />);
+      await expect.element(screen.getByText("Waiting for 李四's review")).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Send this back" }))
+        .not.toBeInTheDocument();
+    }
+    using group = fakeGroup("lisi", false, exportDelivered, asIs);
+    await using screen = await render(<Board initial={review} />);
+    const panel = detail();
+    await expect.element(panel.getByText("#43 · 补导出测试")).toBeVisible();
+    await expect.element(panel.getByText("Checks passed")).toBeVisible();
+    await expect.element(panel.getByText("补齐了三组测试。")).toBeVisible();
+    await expect.element(panel.getByText("From the requirement")).toBeVisible();
+
+    await page.getByRole("button", { name: "Pass 3" }).click();
+    expect(group.seen).toContainEqual({
+      type: "requirement.review",
+      requirementId: "req-excel-export",
+      returns: [],
+      expectedRound: 0,
+    });
+    await expect.element(screen.getByText("Passed. Everything here is done.")).toBeVisible();
+  });
+
+  it("sends one item of a whole review back with its reason and passes the rest", async () => {
+    using group = fakeGroup("lisi", false, exportDelivered, asIs);
+    await page.viewport(1240, 860);
+    await using _screen = await render(
+      <Board initial={{ type: "review", requirementId: "req-excel-export" as never }} />,
+    );
+
+    const notes = page.getByRole("listitem", { name: "写导出使用说明" });
+    await notes.getByRole("button", { name: "Send this back" }).click();
+    const submit = page.getByRole("button", { name: "Submit: 2 pass, 1 sent back" });
+    await expect.element(submit).toBeDisabled();
+    await notes.getByRole("textbox").fill("少了空数据的说明。");
+    await submit.click();
+    expect(group.seen).toContainEqual({
+      type: "requirement.review",
+      requirementId: "req-excel-export",
+      returns: [{ taskId: "task-notes", reason: "少了空数据的说明。" }],
+      expectedRound: 0,
+    });
+  });
+
+  it("lists a requirement's plan with who does and reviews each task", async () => {
+    using _group = fakeGroup("zhangsan", false, asIs, asIs);
+    await page.viewport(1240, 860);
+    await using screen = await render(<Board initial={null} />);
+
+    await screen.getByText("订单支持 Excel 导出", { exact: true }).click();
+    const panel = detail();
+    await expect.element(panel.getByText("Asked by 张三 in the chat · 2/6 done")).toBeVisible();
+    await expect.element(panel.getByText("Sub-requirement · waits for “导出功能”")).toBeVisible();
+    // The task 李四's AI handed out sits under the task it came from, reviewed with it.
+    await expect.element(panel.getByRole("img", { name: "Handed out by an AI" })).toBeVisible();
+    await expect.element(panel.getByText("With the task above")).toBeVisible();
+    await expect.element(panel.getByText("With its sub-requirement").first()).toBeVisible();
+    await panel.getByRole("button", { name: /补空数据导出用例/ }).click();
+    await expect.element(screen.getByText("Task details")).toBeVisible();
+  });
+
+  it("adds and removes a task's documents and shows those it gets from above", async () => {
+    using group = fakeGroup("zhangsan", false, asIs, asIs);
+    await page.viewport(1240, 860);
+    await using _screen = await render(<Board initial={TESTS} />);
+
+    const panel = detail();
+    await expect.element(panel.getByText("From the requirement")).toBeVisible();
+    await expect.element(panel.getByText("From the sub-requirement")).toBeVisible();
+    // Only its own documents come off here.
+    await expect
+      .element(panel.getByRole("button", { name: "Remove the link “导出接口设计”" }))
+      .not.toBeInTheDocument();
+
+    await panel.getByRole("button", { name: "Add link" }).click();
+    await panel.getByRole("textbox", { name: "Document title" }).fill("导出样例");
+    await panel
+      .getByRole("textbox", { name: "Document link" })
+      .fill("https://example.feishu.cn/docx/sample");
+    await panel.getByRole("button", { name: "Add", exact: true }).click();
+    await expect
+      .element(panel.getByRole("link", { name: "导出样例" }))
+      .toHaveAttribute("target", "_blank");
+
+    await panel.getByRole("button", { name: "Remove the link “导出测试用例”" }).click();
+    await expect.element(panel.getByText("导出测试用例")).not.toBeInTheDocument();
+    expect(group.seen.map((command) => command.type)).toEqual(["docLink.add", "docLink.remove"]);
+  });
+
+  it("moves a task up among its sub-requirement's tasks", async () => {
+    using group = fakeGroup("zhangsan", false, asIs, asIs);
+    await page.viewport(1240, 860);
+    await using _screen = await render(
+      <Board initial={{ type: "requirement", requirementId: "req-excel-export" as never }} />,
+    );
+
+    const panel = detail();
+    // The last one can only go up.
+    await expect
+      .element(panel.getByRole("button", { name: "Move “写导出使用说明” down" }))
+      .not.toBeInTheDocument();
+    await panel.getByRole("button", { name: "Move “写导出使用说明” up" }).click();
+    expect(group.seen).toEqual([
+      { type: "task.reorder", taskId: "task-notes", afterId: "task-export" },
+    ]);
+    await expect
+      .element(panel.getByRole("button", { name: "Move “写导出使用说明” down" }))
+      .toBeVisible();
   });
 });

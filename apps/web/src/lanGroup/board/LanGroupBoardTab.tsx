@@ -1,49 +1,106 @@
-import { type BoardColumn, lanGroupTaskArchived } from "@t3tools/contracts";
+import { lanGroupReviewOpen, lanGroupReviewUnit } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { FolderGit2Icon, PlusIcon, SquareKanbanIcon } from "lucide-react";
+import { ArchiveIcon, FolderGit2Icon, LayersIcon, ListTodoIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 
 import { BOARD_COLUMN_ORDER } from "../../components/board/board.logic";
+import { BoardColumnHeader, FilterChip } from "../../components/board/boardMarks";
+import { useBoardColumnLabels } from "../../components/board/useBoardColumnLabels";
 import { Button } from "../../components/ui/button";
-import {
-  BOARD_COLUMN_DOT,
-  useBoardColumnLabels,
-} from "../../components/board/useBoardColumnLabels";
-import { cn } from "../../lib/utils";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import type { LanGroupBoardTabProps } from "../slots";
-import { indexTasks, sharedRequirement, taskNumbers, tasksByColumn } from "./lanGroupBoard.logic";
+import { LanGroupArchivedList } from "./LanGroupArchivedList";
+import { LanGroupBoardCard } from "./LanGroupBoardCard";
+import {
+  archivedEntries,
+  type BoardCard,
+  boardCards,
+  cardHasReview,
+  cardIsMine,
+  type CardRow,
+  indexTasks,
+  myReviews,
+  reviewSelection,
+  taskNumbers,
+} from "./lanGroupBoard.logic";
 import { LanGroupNewTaskDialog } from "./LanGroupNewTaskDialog";
-import { LanGroupTaskCard } from "./LanGroupTaskCard";
+import { LanGroupRequirementDetail } from "./LanGroupRequirementDetail";
+import { LanGroupRequirementDialog } from "./LanGroupRequirementDialog";
 import { LanGroupTaskDetail } from "./LanGroupTaskDetail";
+import { LanGroupWholeReview } from "./LanGroupWholeReview";
+
+type BoardFilter = "all" | "mine" | "review";
 
 /**
- * Board line ③: the group board tab, four columns in the personal board's look, and the task
- * detail sliding over them from the right with “通过 / 退回并写原因”.
+ * Board line ③: the group board tab in the personal board's look. Four columns with one card per
+ * requirement (and per standalone task), filters for mine and my reviews, and on the right a
+ * task, a requirement or a whole review sliding over the columns.
  */
-export function LanGroupBoardTab({
-  groupId,
-  view,
-  selectedTaskId,
-  onSelectTask,
-}: LanGroupBoardTabProps) {
+export function LanGroupBoardTab({ groupId, view, selected, onSelect }: LanGroupBoardTabProps) {
   const gt = useGT();
   const columnLabels = useBoardColumnLabels();
-  const [creating, setCreating] = useState(false);
+  const [filter, setFilter] = useState<BoardFilter>("all");
+  const [showArchive, setShowArchive] = useState(false);
+  const [creating, setCreating] = useState<"task" | "requirement" | null>(null);
   const snapshot = view.snapshot;
   if (snapshot === null) {
     return <p className="p-4 text-xs text-muted-foreground">{gt("Loading the group board…")}</p>;
   }
   const { members, me } = snapshot;
-  // A removed task leaves the board; numbers stay as they were when it was on it.
   const byId = indexTasks(snapshot);
-  const tasks = snapshot.tasks.filter((task) => !lanGroupTaskArchived(task, byId));
   const numbers = taskNumbers(snapshot.tasks);
-  const columns = tasksByColumn(tasks);
-  const requirement = sharedRequirement(tasks, byId);
+  const cards = boardCards(byId);
+  const reviews = myReviews(byId, me);
+  const visible = cards.filter((card) =>
+    filter === "mine"
+      ? cardIsMine(card, me)
+      : filter === "review"
+        ? reviews.some((unit) => cardHasReview(card, unit, byId))
+        : true,
+  );
+  const archived = archivedEntries(byId);
+  const archivedCount = archived.requirements.length + archived.tasks.length;
   const projectLabel = snapshot.group.groupAi.projectLabel;
-  const selected = selectedTaskId === null ? null : (byId.tasks.get(selectedTaskId) ?? null);
 
-  const emptyHint = (column: BoardColumn) =>
+  const selectedTask = selected?.type === "task" ? (byId.tasks.get(selected.taskId) ?? null) : null;
+  const selectedRequirement =
+    selected !== null && selected.type !== "task"
+      ? (byId.requirements.get(selected.requirementId) ?? null)
+      : null;
+  const openCardId =
+    selectedTask !== null
+      ? (selectedTask.requirementId ?? selectedTask.id)
+      : selectedRequirement !== null
+        ? (selectedRequirement.parentId ?? selectedRequirement.id)
+        : null;
+  const topOf = (requirementId: string) =>
+    byId.requirements.get(requirementId)?.parentId ?? requirementId;
+  const cardId = (card: BoardCard) => (card.type === "task" ? card.task.id : card.requirement.id);
+
+  const openCard = (card: BoardCard) => {
+    const mine = reviews.find((unit) => cardHasReview(card, unit, byId));
+    if (filter === "review" && mine !== undefined) onSelect(reviewSelection(mine));
+    else if (card.type === "task") onSelect({ type: "task", taskId: card.task.id });
+    else onSelect({ type: "requirement", requirementId: card.requirement.id });
+  };
+
+  const openRow = (row: CardRow) => {
+    if (row.kind === "task") {
+      onSelect({ type: "task", taskId: row.task.id });
+      return;
+    }
+    // A sub-requirement waiting for its whole review opens on the review.
+    const waiting = row.rollup.waitingOn;
+    const task = waiting?.type === "review" ? byId.tasks.get(waiting.taskId) : undefined;
+    const unit = task === undefined ? null : lanGroupReviewUnit(task, byId);
+    onSelect(
+      unit !== null && unit.type === "requirement" && lanGroupReviewOpen(unit, byId)
+        ? { type: "review", requirementId: row.requirement.id }
+        : { type: "requirement", requirementId: row.requirement.id },
+    );
+  };
+
+  const emptyHint = (column: (typeof BOARD_COLUMN_ORDER)[number]) =>
     column === "todo"
       ? gt("Nothing to do yet")
       : column === "doing"
@@ -52,93 +109,162 @@ export function LanGroupBoardTab({
           ? gt("Nothing waits for a check")
           : gt("Nothing finished yet");
 
+  const detail = () => {
+    if (selected === null) return null;
+    if (selected.type === "task") {
+      return selectedTask === null ? null : (
+        <LanGroupTaskDetail
+          key={selectedTask.id}
+          groupId={groupId}
+          task={selectedTask}
+          context={{ byId, numbers, members, me }}
+          snapshot={snapshot}
+          onSelect={onSelect}
+        />
+      );
+    }
+    if (selectedRequirement === null) return null;
+    return selected.type === "review" ? (
+      <LanGroupWholeReview
+        key={`review:${selectedRequirement.id}`}
+        groupId={groupId}
+        requirement={selectedRequirement}
+        snapshot={snapshot}
+        byId={byId}
+        onSelect={onSelect}
+      />
+    ) : (
+      <LanGroupRequirementDetail
+        key={selectedRequirement.id}
+        groupId={groupId}
+        requirement={selectedRequirement}
+        snapshot={snapshot}
+        byId={byId}
+        onSelect={onSelect}
+      />
+    );
+  };
+  const panel = detail();
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col gap-3 p-4">
-      <header className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <FilterChip active={filter === "all"} onClick={() => setFilter("all")}>
+          {gt("All", { $context: "group board filter showing every card" })}
+        </FilterChip>
+        <FilterChip active={filter === "mine"} onClick={() => setFilter("mine")}>
+          {gt("Mine", { $context: "group board filter: cards I ask for or work on" })}
+        </FilterChip>
+        <FilterChip active={filter === "review"} onClick={() => setFilter("review")}>
+          {gt("For my review", { $context: "group board filter: work waiting for my review" })}
+          <span className="tabular-nums text-muted-foreground">{reviews.length}</span>
+        </FilterChip>
+        <span className="flex-1" />
         {projectLabel !== null ? (
           <span className="flex items-center gap-1 text-xs text-muted-foreground">
             <FolderGit2Icon aria-hidden className="size-3.5" />
             {projectLabel}
           </span>
         ) : null}
-        {requirement !== null ? (
-          <h1 className="text-lg font-semibold text-foreground">{requirement}</h1>
-        ) : null}
-        <div className="flex items-center gap-2 text-sm">
-          <SquareKanbanIcon aria-hidden className="size-4 text-muted-foreground" />
-          {gt("Group board")}
-          <span className="rounded-full bg-secondary px-1.5 text-2xs text-muted-foreground tabular-nums">
-            {gt("{count} tasks", { count: tasks.length })}
-          </span>
-          <span className="flex-1" />
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {gt("{done} / {total} done", { done: columns.done.length, total: tasks.length })}
-          </span>
-          <Button size="xs" variant="outline" onClick={() => setCreating(true)}>
+        <Menu>
+          <MenuTrigger render={<Button size="xs" variant="outline" />}>
             <PlusIcon />
-            {gt("New task", { $context: "button, adds a task to the group board" })}
-          </Button>
-        </div>
-      </header>
-
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(4,minmax(12rem,1fr))] gap-2 overflow-x-auto">
-        {BOARD_COLUMN_ORDER.map((column) => (
-          <section
-            key={column}
-            aria-label={columnLabels[column]}
-            className="flex min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-muted/60 p-2"
-          >
-            <div className="flex min-w-0 items-center gap-1.5 px-0.5 text-xs font-medium whitespace-nowrap">
-              <span
-                aria-hidden
-                className={cn("size-2 shrink-0 rounded-full", BOARD_COLUMN_DOT[column])}
-              />
-              {columnLabels[column]}
-              <span className="rounded-full bg-secondary px-1.5 text-2xs font-normal text-muted-foreground tabular-nums">
-                {columns[column].length}
-              </span>
-            </div>
-            <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pb-4">
-              {columns[column].map((task) => (
-                <LanGroupTaskCard
-                  key={task.id}
-                  task={task}
-                  number={numbers.get(task.id) ?? 0}
-                  byId={byId}
-                  members={members}
-                  me={me}
-                  showRequirement={requirement === null}
-                  selected={task.id === selectedTaskId}
-                  onOpen={() => onSelectTask(task.id)}
-                />
-              ))}
-              {columns[column].length === 0 ? (
-                <p className="px-1 py-2 text-2xs text-muted-foreground/70">{emptyHint(column)}</p>
-              ) : null}
-            </div>
-          </section>
-        ))}
+            {gt("New", { $context: "button, adds a task or requirement to the group board" })}
+          </MenuTrigger>
+          <MenuPopup align="end">
+            <MenuItem onClick={() => setCreating("task")}>
+              <ListTodoIcon />
+              {gt("Task…", { $context: "menu item, adds a group task" })}
+            </MenuItem>
+            <MenuItem onClick={() => setCreating("requirement")}>
+              <LayersIcon />
+              {gt("Requirement…", { $context: "menu item, adds a group requirement" })}
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
       </div>
 
-      {selected !== null ? (
-        // Slides over the board from the right, so the columns keep their width.
-        <div className="absolute inset-y-2 right-2 z-10 flex w-[min(27.5rem,100%)] flex-col overflow-hidden rounded-xl border border-border bg-background shadow-xl">
-          <LanGroupTaskDetail
-            key={selected.id}
-            groupId={groupId}
-            task={selected}
-            context={{ byId, numbers, members, me }}
-            snapshot={snapshot}
-            onSelectTask={onSelectTask}
-          />
+      {showArchive ? (
+        <LanGroupArchivedList groupId={groupId} byId={byId} onBack={() => setShowArchive(false)} />
+      ) : (
+        <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(4,minmax(12rem,1fr))] gap-2 overflow-x-auto">
+          {BOARD_COLUMN_ORDER.map((column) => {
+            const inColumn = visible.filter((card) => card.rollup.column === column);
+            return (
+              <section
+                key={column}
+                aria-label={columnLabels[column]}
+                className="flex min-h-0 min-w-0 flex-col gap-2 rounded-xl bg-muted/60 p-2"
+              >
+                <BoardColumnHeader
+                  column={column}
+                  label={columnLabels[column]}
+                  count={inColumn.length}
+                />
+                <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pb-4">
+                  {inColumn.map((card) => (
+                    <LanGroupBoardCard
+                      key={cardId(card)}
+                      card={card}
+                      byId={byId}
+                      members={members}
+                      me={me}
+                      selected={
+                        openCardId !== null &&
+                        (card.type === "task"
+                          ? openCardId === card.task.id
+                          : topOf(openCardId) === card.requirement.id)
+                      }
+                      onOpen={() => openCard(card)}
+                      onOpenRow={openRow}
+                    />
+                  ))}
+                  {inColumn.length === 0 ? (
+                    <p className="px-1 py-2 text-2xs text-muted-foreground/70">
+                      {emptyHint(column)}
+                    </p>
+                  ) : null}
+                </div>
+              </section>
+            );
+          })}
         </div>
+      )}
+
+      {showArchive ? null : (
+        <button
+          type="button"
+          onClick={() => setShowArchive(true)}
+          className="flex cursor-pointer items-center gap-1 self-start px-1 text-2xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
+        >
+          <ArchiveIcon aria-hidden className="size-3" />
+          {gt("Archived ({count})", { count: archivedCount, $context: "group board footer" })}
+        </button>
+      )}
+
+      {panel !== null ? (
+        // Slides over the board from the right, so the columns keep their width.
+        <aside
+          aria-label={gt("Details", { $context: "the group board's right panel" })}
+          className="absolute inset-y-2 right-2 z-10 flex w-[min(30rem,100%)] flex-col overflow-hidden rounded-xl border border-border bg-background shadow-xl"
+        >
+          {panel}
+        </aside>
       ) : null}
-      {creating ? (
+      {creating === "task" ? (
         <LanGroupNewTaskDialog
           groupId={groupId}
           snapshot={snapshot}
-          onClose={() => setCreating(false)}
-          onCreated={onSelectTask}
+          onClose={() => setCreating(null)}
+          onCreated={(taskId) => onSelect({ type: "task", taskId })}
+        />
+      ) : null}
+      {creating === "requirement" ? (
+        <LanGroupRequirementDialog
+          groupId={groupId}
+          snapshot={snapshot}
+          onClose={() => setCreating(null)}
+          onCreated={(requirementId) => onSelect({ type: "requirement", requirementId })}
         />
       ) : null}
     </div>

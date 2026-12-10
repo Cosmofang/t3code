@@ -1,9 +1,12 @@
 import type {
+  LanGroupAssignee,
   LanGroupChecksState,
   LanGroupJobStage,
   LanGroupMember,
   LanGroupMemberId,
   LanGroupTask,
+  LanGroupWaitingOn,
+  LanGroupWaitRef,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
@@ -16,7 +19,27 @@ import {
 
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { cn } from "../../lib/utils";
-import { assigneeView, type NextStep, pullRequestNumber } from "./lanGroupBoard.logic";
+import {
+  assigneeView,
+  type NextStep,
+  pullRequestNumber,
+  type TaskById,
+} from "./lanGroupBoard.logic";
+
+/** Names who does or reviews something: a person, someone's AI, or the group AI. */
+export function useAssigneeName(members: ReadonlyArray<LanGroupMember>) {
+  const gt = useGT();
+  const someone = gt("someone who left", { $context: "a group member no longer in the group" });
+  return (assignee: LanGroupAssignee) => {
+    if (assignee.type === "group-ai") {
+      return gt("Group AI", { $context: "the AI that belongs to a LAN group" });
+    }
+    const name = members.find((member) => member.id === assignee.memberId)?.name ?? someone;
+    return assignee.type === "member-ai"
+      ? gt("{name}'s AI", { name, $context: "a group member's own AI" })
+      : name;
+  };
+}
 
 /** Who a task is for, with its icon: a person, someone's AI, or the group AI. */
 export function AssigneeLabel({
@@ -30,15 +53,22 @@ export function AssigneeLabel({
   readonly me: LanGroupMemberId;
   readonly className?: string;
 }) {
-  const gt = useGT();
-  const view = assigneeView(task.assignee, members, me);
-  const someone = gt("someone who left", { $context: "a group member no longer in the group" });
-  const label =
-    view.kind === "group-ai"
-      ? gt("Group AI", { $context: "the AI that belongs to a LAN group" })
-      : view.kind === "member-ai"
-        ? gt("{name}'s AI", { name: view.name ?? someone, $context: "a group member's own AI" })
-        : (view.name ?? someone);
+  return <AssigneeTag assignee={task.assignee} members={members} me={me} className={className} />;
+}
+
+export function AssigneeTag({
+  assignee,
+  members,
+  me,
+  className,
+}: {
+  readonly assignee: LanGroupAssignee;
+  readonly members: ReadonlyArray<LanGroupMember>;
+  readonly me: LanGroupMemberId;
+  readonly className?: string | undefined;
+}) {
+  const view = assigneeView(assignee, members, me);
+  const label = useAssigneeName(members)(assignee);
   const Icon = view.kind === "person" ? UserRoundIcon : BotIcon;
   return (
     <span className={cn("flex min-w-0 items-center gap-1", className)}>
@@ -52,6 +82,67 @@ export function AssigneeLabel({
       <span className="truncate">{label}</span>
     </span>
   );
+}
+
+/** How a task is reviewed, as its plan row says it: its reviewer, or with what it reviews. */
+export function useReviewLabel(members: ReadonlyArray<LanGroupMember>, byId: TaskById) {
+  const gt = useGT();
+  const nameOf = useAssigneeName(members);
+  return (task: LanGroupTask) => {
+    const review = task.review;
+    if (review.mode === "reviewer") return nameOf(review.reviewer);
+    if (review.mode === "none") {
+      return gt("No review", { $context: "a group task that is done once delivered" });
+    }
+    if (task.origin != null && byId.tasks.has(task.origin.parentTaskId)) {
+      return gt("With the task above", {
+        $context: "a task reviewed together with the task an AI handed it out from",
+      });
+    }
+    const requirement =
+      task.requirementId === null ? undefined : byId.requirements.get(task.requirementId);
+    return requirement?.parentId != null
+      ? gt("With its sub-requirement", {
+          $context: "a task reviewed in its sub-requirement's review",
+        })
+      : gt("With the requirement", { $context: "a task reviewed in its requirement's review" });
+  };
+}
+
+/** What a task or requirement waits on, short: "Waits for “title”". */
+export function useWaitLabel(byId: TaskById) {
+  const gt = useGT();
+  return (wait: LanGroupWaitRef) => {
+    const title =
+      wait.type === "task"
+        ? byId.tasks.get(wait.taskId)?.title
+        : byId.requirements.get(wait.requirementId)?.title;
+    return gt("Waits for “{title}”", { title: title ?? "" });
+  };
+}
+
+/** Why a card is stuck, as its one red line: "东风's AI can't start", "“title” failed". */
+export function useStuckText(members: ReadonlyArray<LanGroupMember>, byId: TaskById) {
+  const gt = useGT();
+  const someone = gt("someone who left", { $context: "a group member no longer in the group" });
+  return (stuck: Extract<LanGroupWaitingOn, { readonly type: "blocked" }>) => {
+    const title = byId.tasks.get(stuck.taskId)?.title ?? "";
+    const reason = stuck.reason;
+    switch (reason.type) {
+      case "failed":
+        return gt("“{title}” failed", { title });
+      case "declined":
+        return gt("“{title}” was declined", { title });
+      case "cannot-start": {
+        const who = reason.who;
+        if (who.type === "group-ai") return gt("The group AI can't start work");
+        const name = members.find((member) => member.id === who.memberId)?.name ?? someone;
+        return who.type === "member-ai"
+          ? gt("{name}'s AI can't start work", { name })
+          : gt("{name} left the group", { name });
+      }
+    }
+  };
 }
 
 function useStageLabels(): Record<LanGroupJobStage, string> {

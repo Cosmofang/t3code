@@ -1,17 +1,24 @@
 import {
-  type LanGroupAttachment,
   type LanGroupId,
   type LanGroupMember,
   type LanGroupMemberId,
   type LanGroupMessage,
   lanGroupRequirementPath,
+  lanGroupReviewOpen,
+  lanGroupReviewUnit,
   type LanGroupSnapshot,
   type LanGroupTask,
-  type LanGroupTaskId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { ChevronRightIcon, ImageIcon, ListTodoIcon, MessageSquareIcon, XIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import {
+  ChevronRightIcon,
+  ClipboardCheckIcon,
+  ImageIcon,
+  ListTodoIcon,
+  MessageSquareIcon,
+  XIcon,
+} from "lucide-react";
+import type { ReactNode } from "react";
 
 import {
   BOARD_COLUMN_DOT,
@@ -19,15 +26,17 @@ import {
 } from "../../components/board/useBoardColumnLabels";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
-import { isLanGroupBrowserPage } from "../browserPage";
+import { LanGroupMessageFiles } from "../shell/LanGroupFiles";
+import type { LanGroupBoardSelection } from "../slots";
 import {
-  attachmentUrl,
   assigneeView,
+  canEditTask,
   isAiWork,
   myTaskAction,
   nextStep,
   type TaskById,
 } from "./lanGroupBoard.logic";
+import { LanGroupDocLinks } from "./LanGroupDocLinks";
 import { LanGroupTaskActions } from "./LanGroupTaskActions";
 import {
   AssigneeLabel,
@@ -55,13 +64,13 @@ export function LanGroupTaskDetail({
   task,
   context,
   snapshot,
-  onSelectTask,
+  onSelect,
 }: {
   readonly groupId: LanGroupId;
   readonly task: LanGroupTask;
   readonly context: DetailContext;
   readonly snapshot: LanGroupSnapshot;
-  readonly onSelectTask: (taskId: LanGroupTaskId | null) => void;
+  readonly onSelect: (selection: LanGroupBoardSelection | null) => void;
 }) {
   const gt = useGT();
   const columnLabels = useBoardColumnLabels();
@@ -74,6 +83,13 @@ export function LanGroupTaskDetail({
       ? null
       : (snapshot.messages.find((message) => message.id === task.sourceMessageId) ?? null);
   const step = nextStep(task, byId, snapshot.group.ownerMemberId);
+  const unit = lanGroupReviewUnit(task, byId);
+  const wholeReviewId =
+    unit.type === "requirement" && task.column === "review" && lanGroupReviewOpen(unit, byId)
+      ? unit.requirementId
+      : null;
+  const editable =
+    task.archivedAt == null && canEditTask(task, me, snapshot.group.ownerMemberId, byId);
   const columnLabel =
     myTaskAction(task, me, byId) === "review"
       ? gt("Waiting for your check", { $context: "a review task ready for its reviewer" })
@@ -90,7 +106,7 @@ export function LanGroupTaskDetail({
           size="icon-sm"
           variant="ghost"
           aria-label={gt("Close the task")}
-          onClick={() => onSelectTask(null)}
+          onClick={() => onSelect(null)}
         >
           <XIcon />
         </Button>
@@ -98,9 +114,18 @@ export function LanGroupTaskDetail({
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
         <p className="flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
-          {requirement !== null ? (
+          {requirement !== null && task.requirementId !== null ? (
             <>
-              <span className="min-w-0 truncate">{requirement}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  task.requirementId !== null &&
+                  onSelect({ type: "requirement", requirementId: task.requirementId })
+                }
+                className="min-w-0 cursor-pointer truncate outline-none hover:underline focus-visible:underline"
+              >
+                {requirement}
+              </button>
               <ChevronRightIcon aria-hidden className="size-3 shrink-0" />
             </>
           ) : null}
@@ -129,6 +154,17 @@ export function LanGroupTaskDetail({
 
         <NextStepNote step={step} members={members} me={me} className="mt-2" />
         <OriginNote task={task} members={members} className="mt-1" />
+        {wholeReviewId !== null ? (
+          <Button
+            size="xs"
+            variant="outline"
+            className="mt-2"
+            onClick={() => onSelect({ type: "review", requirementId: wholeReviewId })}
+          >
+            <ClipboardCheckIcon />
+            {gt("Open the whole review")}
+          </Button>
+        ) : null}
 
         {task.returnReason !== null && task.round > 0 ? (
           <Section title={gt("Why it was sent back")}>
@@ -157,7 +193,7 @@ export function LanGroupTaskDetail({
                 <li key={other.id}>
                   <button
                     type="button"
-                    onClick={() => onSelectTask(other.id)}
+                    onClick={() => onSelect({ type: "task", taskId: other.id })}
                     className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-sm py-0.5 text-left text-xs outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   >
                     <span
@@ -175,7 +211,7 @@ export function LanGroupTaskDetail({
           </Section>
         ) : null}
 
-        {isAiWork(task) ? <AiWork task={task} /> : null}
+        {isAiWork(task) ? <AiWork groupId={groupId} task={task} /> : null}
 
         {task.acceptanceCriteria.length > 0 ? (
           <Section title={gt("Done when")}>
@@ -186,13 +222,21 @@ export function LanGroupTaskDetail({
             </ul>
           </Section>
         ) : null}
+
+        <LanGroupDocLinks
+          groupId={groupId}
+          target={{ type: "task", taskId: task.id }}
+          byId={byId}
+          members={members}
+          editable={editable}
+        />
       </div>
 
       <LanGroupTaskActions
         groupId={groupId}
         task={task}
         snapshot={snapshot}
-        onSelectTask={onSelectTask}
+        onSelectTask={(taskId) => onSelect({ type: "task", taskId })}
         className="border-t border-border px-3 py-2.5"
       />
     </div>
@@ -243,7 +287,7 @@ function SourceMessage({
 }
 
 /** What an AI did in its current round: stage, summary, pull request, checks, screenshots. */
-function AiWork({ task }: { readonly task: LanGroupTask }) {
+function AiWork({ groupId, task }: { readonly groupId: LanGroupId; readonly task: LanGroupTask }) {
   const gt = useGT();
   const progress = task.progress;
   if (!isAiWork(task)) return null;
@@ -277,37 +321,11 @@ function AiWork({ task }: { readonly task: LanGroupTask }) {
                 <ImageIcon aria-hidden className="size-3.5" />
                 {gt("Screenshots")}
               </span>
-              {progress.screenshots.map((attachment) => (
-                <Screenshot key={attachment.id} attachment={attachment} />
-              ))}
+              <LanGroupMessageFiles groupId={groupId} attachments={progress.screenshots} />
             </div>
           ) : null}
         </>
       )}
     </section>
-  );
-}
-
-/** A screenshot where this page can reach the group's files, else its name. */
-function Screenshot({ attachment }: { readonly attachment: LanGroupAttachment }) {
-  const [broken, setBroken] = useState(false);
-  const url = attachmentUrl(attachment.id, isLanGroupBrowserPage());
-  if (url === null || broken) {
-    return (
-      <span className="flex min-w-0 items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground">
-        <ImageIcon aria-hidden className="size-3.5 shrink-0" />
-        <span className="truncate">{attachment.name}</span>
-      </span>
-    );
-  }
-  return (
-    <a href={url} target="_blank" rel="noreferrer">
-      <img
-        src={url}
-        alt={attachment.name}
-        onError={() => setBroken(true)}
-        className="block w-full rounded-md border border-input"
-      />
-    </a>
   );
 }
