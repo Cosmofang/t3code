@@ -21,7 +21,13 @@ function GroupPage({ onOpenTask }: { readonly onOpenTask: (taskId: LanGroupTaskI
   if (snapshot === null) return null;
   return (
     <div className="flex w-[1100px] flex-col">
-      <LanGroupTodoBar groupId={GROUP} snapshot={snapshot} onOpenTask={onOpenTask} />
+      <LanGroupTodoBar
+        groupId={GROUP}
+        snapshot={snapshot}
+        onOpen={(selection) => {
+          if (selection.type === "task") onOpenTask(selection.taskId);
+        }}
+      />
       <div className="flex">
         <div className="flex flex-1 flex-col gap-3">
           {snapshot.messages.flatMap((message) =>

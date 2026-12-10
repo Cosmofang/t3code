@@ -1,6 +1,4 @@
 import {
-  type BoardColumn,
-  LAN_GROUP_HOST_PREFIX,
   type LanGroupAiRef,
   type LanGroupAiRequest,
   type LanGroupAssignee,
@@ -11,56 +9,78 @@ import {
   type LanGroupJobStage,
   type LanGroupMember,
   type LanGroupMemberId,
+  type LanGroupRequirement,
+  lanGroupRequirementArchived,
+  type LanGroupRequirementId,
   lanGroupRequirementPath,
+  lanGroupReviewJobSubject,
   lanGroupReviewOpen,
   lanGroupReviewUnit,
+  type LanGroupReviewUnit,
+  lanGroupReviewUnitKey,
+  lanGroupReviewUnitTasks,
+  type LanGroupRollup,
+  lanGroupRollup,
   type LanGroupSnapshot,
   type LanGroupTask,
   lanGroupTaskArchived,
   type LanGroupTaskChangeId,
   type LanGroupTaskId,
+  type LanGroupTaskReview,
+  type LanGroupTaskStatus,
+  lanGroupTaskStatus,
   lanGroupTaskWaits,
 } from "@t3tools/contracts";
 
-import { BOARD_COLUMN_ORDER } from "../../components/board/board.logic";
+import type { RequirementProgress, TaskState } from "../../components/board/boardTasks.logic";
+import type { LanGroupBoardSelection } from "../slots";
 
 /**
  * What the group board tab shows, worked out from the snapshot. The host decides every move;
  * these only mirror its rules (apps/server/src/lanGroup/board/rules.ts, and the shared helpers in
  * @t3tools/contracts) to offer the right buttons.
  */
-export type TaskById = LanGroupBoardIndex;
+export type TaskById = LanGroupBoardIndex & {
+  readonly children: Map<string | null, LanGroupRequirement[]>;
+  readonly directTasks: Map<string | null, LanGroupTask[]>;
+  readonly delegated: Map<string, LanGroupTask[]>;
+};
 
 export const indexTasks = (
   snapshot: Pick<LanGroupSnapshot, "tasks" | "requirements" | "members">,
-): TaskById => lanGroupBoardIndex(snapshot);
+): TaskById => {
+  const index = lanGroupBoardIndex(snapshot);
+  const children = new Map<string | null, LanGroupRequirement[]>();
+  const directTasks = new Map<string | null, LanGroupTask[]>();
+  const delegated = new Map<string, LanGroupTask[]>();
+  for (const requirement of snapshot.requirements.toSorted(byOrder)) {
+    if (!lanGroupRequirementArchived(requirement.id, index))
+      append(children, requirement.parentId, requirement);
+  }
+  for (const task of snapshot.tasks.toSorted(byOrder)) {
+    if (lanGroupTaskArchived(task, index)) continue;
+    append(directTasks, task.requirementId, task);
+    if (
+      task.origin &&
+      index.tasks.get(task.origin.parentTaskId)?.requirementId === task.requirementId
+    ) {
+      append(delegated, task.origin.parentTaskId, task);
+    }
+  }
+  return { ...index, children, directTasks, delegated };
+};
+
+function append<K, V>(groups: Map<K, V[]>, key: K, value: V) {
+  const entries = groups.get(key);
+  if (entries) entries.push(value);
+  else groups.set(key, [value]);
+}
 
 export const isAiWork = (task: LanGroupTask) => task.assignee.type !== "member";
-
-/** Each column's tasks, in their order within their parent, then the order they came on. */
-export function tasksByColumn(
-  tasks: ReadonlyArray<LanGroupTask>,
-): Record<BoardColumn, Array<LanGroupTask>> {
-  const columns = Object.fromEntries(
-    BOARD_COLUMN_ORDER.map((column) => [column, [] as Array<LanGroupTask>]),
-  ) as Record<BoardColumn, Array<LanGroupTask>>;
-  for (const task of [...tasks].sort((a, b) => a.order - b.order)) columns[task.column].push(task);
-  return columns;
-}
 
 /** "Task 3": a task's place in the order tasks went onto the board, from 1. */
 export function taskNumbers(tasks: ReadonlyArray<LanGroupTask>): ReadonlyMap<string, number> {
   return new Map(tasks.map((task, index) => [task.id, index + 1]));
-}
-
-/** The requirement every task belongs to, when they share one; the board's heading. */
-export function sharedRequirement(
-  tasks: ReadonlyArray<LanGroupTask>,
-  byId: TaskById,
-): string | null {
-  const requirements = new Set(tasks.map((task) => task.requirementId));
-  const [only] = requirements;
-  return requirements.size === 1 && only !== undefined ? lanGroupRequirementPath(only, byId) : null;
 }
 
 type AssigneeView =
@@ -91,14 +111,6 @@ export function pendingWaitTitles(task: LanGroupTask, byId: TaskById): Array<str
         ? byId.tasks.get(wait.taskId)?.title
         : byId.requirements.get(wait.requirementId)?.title;
     return title === undefined ? [] : [title];
-  });
-}
-
-/** The titles of every task this one waits on, as its card lists them. */
-export function waitTitles(task: LanGroupTask, byId: TaskById): Array<string> {
-  return task.waitsOn.flatMap((id) => {
-    const other = byId.tasks.get(id);
-    return other === undefined ? [] : [other.title];
   });
 }
 
@@ -145,12 +157,14 @@ export function settlesReviewInStead(
   ownerId: LanGroupMemberId,
   byId: TaskById,
   members: ReadonlyArray<LanGroupMember>,
+  items = lanGroupReviewUnitTasks(lanGroupReviewUnit(task, byId), byId),
 ): boolean {
   const reviewer = openReviewer(task, byId);
   return (
     reviewer !== null &&
     (reviewer.type !== "member" || !members.some((member) => member.id === reviewer.memberId)) &&
-    (me === ownerId || reviewRequesters(task, byId).includes(me))
+    (me === ownerId || reviewRequesters(task, byId).includes(me)) &&
+    !items.some((item) => item.assignee.type === "member" && item.assignee.memberId === me)
   );
 }
 
@@ -169,6 +183,7 @@ export type NextStep =
   | { readonly kind: "approve"; readonly approver: LanGroupMemberId }
   | { readonly kind: "ai" }
   | { readonly kind: "review"; readonly reviewer: LanGroupMemberId | null }
+  | { readonly kind: "delivery"; readonly assignee: LanGroupAssignee }
   | { readonly kind: "ai-review" }
   | { readonly kind: "person"; readonly memberId: LanGroupMemberId }
   | { readonly kind: "failed" }
@@ -195,9 +210,14 @@ function reviewStage(task: LanGroupTask, byId: TaskById): LanGroupJobStage | nul
 function reviewStep(task: LanGroupTask, byId: TaskById, ownerId: LanGroupMemberId): NextStep {
   const unit = lanGroupReviewUnit(task, byId);
   if (unit.type === "none") return { kind: "done" };
+  if (!lanGroupReviewOpen(unit, byId)) {
+    const items = lanGroupReviewUnitTasks(unit, byId);
+    const missing = items.find((item) => item.column !== "review" && item.column !== "done");
+    if (missing) return { kind: "delivery", assignee: missing.assignee };
+    return { kind: "waits", titles: items.flatMap((item) => pendingWaitTitles(item, byId)) };
+  }
   const reviewer = unit.reviewer;
   if (reviewer.type === "member") return { kind: "review", reviewer: reviewer.memberId };
-  if (!lanGroupReviewOpen(unit, byId)) return { kind: "ai-review" };
   switch (reviewStage(task, byId)) {
     case "failed":
       return { kind: "failed" };
@@ -369,7 +389,12 @@ export function recentTasks(tasks: ReadonlyArray<LanGroupTask>, count: number) {
 
 /** Something on the group page that waits for me, newest first within each kind. */
 export type TodoItem =
-  | { readonly kind: "approve"; readonly taskId: LanGroupTaskId; readonly title: string }
+  | {
+      readonly kind: "approve";
+      readonly taskId: LanGroupTaskId;
+      readonly title: string;
+      readonly selection?: LanGroupBoardSelection;
+    }
   /** An AI at work waits for my yes or my answer (a `job-request` card). */
   | {
       readonly kind: "request";
@@ -386,6 +411,12 @@ export type TodoItem =
       readonly title: string;
     }
   | { readonly kind: "review"; readonly taskId: LanGroupTaskId; readonly title: string }
+  /** A requirement's or sub-requirement's tasks are all delivered and I review them together. */
+  | {
+      readonly kind: "whole-review";
+      readonly requirementId: LanGroupRequirementId;
+      readonly title: string;
+    }
   | { readonly kind: "draft"; readonly draftId: LanGroupDraftId; readonly title: string }
   | { readonly kind: "task"; readonly taskId: LanGroupTaskId; readonly title: string };
 
@@ -395,13 +426,31 @@ export type TodoItem =
  * own tasks that can start.
  */
 export function todoItems(
-  snapshot: LanGroupSnapshot,
+  snapshot: Pick<
+    LanGroupSnapshot,
+    "group" | "members" | "me" | "tasks" | "requirements" | "jobRequests" | "taskChanges" | "drafts"
+  >,
   pendingRequests: ReadonlyArray<LanGroupAiRequest>,
 ): ReadonlyArray<TodoItem> {
   const byId = indexTasks(snapshot);
   const open = snapshot.tasks.filter((task) => !lanGroupTaskArchived(task, byId));
   return [
     ...pendingRequests.flatMap((request): Array<TodoItem> => {
+      const unit = pendingReviewJob(request, byId, snapshot.me, snapshot.group.ownerMemberId);
+      if (unit) {
+        const subject =
+          unit.type === "task"
+            ? byId.tasks.get(unit.taskId)
+            : byId.requirements.get(unit.requirementId);
+        return [
+          {
+            kind: "approve",
+            taskId: request.job.taskId,
+            title: subject!.title,
+            selection: reviewSelection(unit),
+          },
+        ];
+      }
       const task = byId.tasks.get(request.job.taskId);
       return request.job.groupId === snapshot.group.id &&
         task !== undefined &&
@@ -435,10 +484,14 @@ export function todoItems(
           ]
         : [],
     ),
-    ...open.flatMap((task): Array<TodoItem> =>
-      myTaskAction(task, snapshot.me, byId) === "review"
-        ? [{ kind: "review", taskId: task.id, title: task.title }]
-        : [],
+    ...myReviews(byId, snapshot.me).map((unit): TodoItem =>
+      unit.type === "task"
+        ? { kind: "review", taskId: unit.taskId, title: byId.tasks.get(unit.taskId)?.title ?? "" }
+        : {
+            kind: "whole-review",
+            requirementId: unit.requirementId,
+            title: lanGroupRequirementPath(unit.requirementId, byId) ?? "",
+          },
     ),
     ...(snapshot.me === snapshot.group.ownerMemberId
       ? snapshot.drafts.flatMap((draft): Array<TodoItem> =>
@@ -491,13 +544,6 @@ export function myTurns(snapshot: LanGroupSnapshot): ReadonlyArray<MyTurn> {
   });
 }
 
-/** Where a screenshot can be loaded from: only the group port's own page reaches it. */
-export function attachmentUrl(attachmentId: string, onGroupPort: boolean): string | null {
-  return onGroupPort
-    ? `${LAN_GROUP_HOST_PREFIX}/attachments/${encodeURIComponent(attachmentId)}`
-    : null;
-}
-
 /** "#42" from a pull request link, when the link carries its number. */
 export function pullRequestNumber(url: string): string | null {
   const match = /\/(?:pull|pulls|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(url);
@@ -511,4 +557,434 @@ export function firstLine(text: string): string | null {
     .map((entry) => entry.trim())
     .find((entry) => entry.length > 0);
   return line ?? null;
+}
+
+/** A card on the group board: a requirement with everything under it, or a standalone task. */
+export type BoardCard =
+  | {
+      readonly type: "requirement";
+      readonly requirement: LanGroupRequirement;
+      /** Its tasks and its sub-requirements' tasks still on the board. */
+      readonly tasks: ReadonlyArray<LanGroupTask>;
+      readonly rollup: LanGroupRollup;
+    }
+  | { readonly type: "task"; readonly task: LanGroupTask; readonly rollup: LanGroupRollup };
+
+const byOrder = (a: { readonly order: number }, b: { readonly order: number }) => a.order - b.order;
+
+const liveRequirements = (byId: TaskById, parentId: string | null) =>
+  byId.children.get(parentId) ?? [];
+const liveTasksUnder = (byId: TaskById, requirementId: string | null) =>
+  byId.directTasks.get(requirementId) ?? [];
+
+export function requirementTasks(id: string, byId: TaskById) {
+  return [
+    ...liveTasksUnder(byId, id),
+    ...liveRequirements(byId, id).flatMap((sub) => liveTasksUnder(byId, sub.id)),
+  ];
+}
+
+/** One card per requirement still on the board, then one per standalone task. */
+export function boardCards(byId: TaskById): Array<BoardCard> {
+  return [
+    ...liveRequirements(byId, null).map((requirement): BoardCard => {
+      const tasks = requirementTasks(requirement.id, byId);
+      return { type: "requirement", requirement, tasks, rollup: lanGroupRollup(tasks, byId) };
+    }),
+    ...liveTasksUnder(byId, null).map((task): BoardCard => ({
+      type: "task",
+      task,
+      rollup: lanGroupRollup([task], byId),
+    })),
+  ];
+}
+
+const cardTasks = (card: BoardCard) => (card.type === "task" ? [card.task] : card.tasks);
+
+const isMeOrMyAi = (assignee: LanGroupAssignee, me: LanGroupMemberId) =>
+  assignee.type !== "group-ai" && assignee.memberId === me;
+
+/** "Mine": I asked for it or answer for it, or I or my AI do one of its tasks. */
+export function cardIsMine(card: BoardCard, me: LanGroupMemberId): boolean {
+  if (
+    card.type === "requirement" &&
+    (card.requirement.requestedBy === me || card.requirement.ownerId === me)
+  ) {
+    return true;
+  }
+  return cardTasks(card).some((task) => isMeOrMyAi(task.assignee, me) || task.requestedBy === me);
+}
+
+export type OpenReview = Exclude<LanGroupReviewUnit, { readonly type: "none" }>;
+
+/** The reviews I give that are ready for my verdict, one per task or whole review. */
+function pendingReviewJob(
+  request: LanGroupAiRequest,
+  byId: TaskById,
+  me: LanGroupMemberId,
+  ownerId: LanGroupMemberId,
+): OpenReview | null {
+  const { job } = request;
+  const id = lanGroupReviewJobSubject(job.taskId);
+  if (id === null) return null;
+  const task = byId.tasks.get(id);
+  const requirement = byId.requirements.get(id);
+  const subject = task ?? requirement;
+  if (!subject || subject.groupId !== job.groupId || subject.reviewRound !== job.round) return null;
+  const unit = task
+    ? lanGroupReviewUnit(task, byId)
+    : requirement
+      ? {
+          type: "requirement" as const,
+          requirementId: requirement.id,
+          reviewer: requirement.reviewer,
+        }
+      : null;
+  if (!unit || unit.type === "none" || !lanGroupReviewOpen(unit, byId)) return null;
+  const ai = unit.reviewer;
+  return (ai.type === "member-ai" && ai.memberId === me) ||
+    (ai.type === "group-ai" && ownerId === me)
+    ? unit
+    : null;
+}
+
+export function myReviews(
+  byId: TaskById,
+  me: LanGroupMemberId,
+  ownerId = me,
+  pending: ReadonlyArray<LanGroupAiRequest> = [],
+): Array<OpenReview> {
+  const found = new Map<string, OpenReview>();
+  for (const task of byId.tasks.values()) {
+    if (task.column !== "review" || lanGroupTaskArchived(task, byId)) continue;
+    const unit = lanGroupReviewUnit(task, byId);
+    if (unit.type === "none" || found.has(lanGroupReviewUnitKey(unit))) continue;
+    const reviewer = unit.reviewer;
+    if (reviewer.type === "member" && reviewer.memberId === me && lanGroupReviewOpen(unit, byId)) {
+      found.set(lanGroupReviewUnitKey(unit), unit);
+    }
+  }
+  for (const request of pending) {
+    const unit = pendingReviewJob(request, byId, me, ownerId);
+    if (unit) found.set(lanGroupReviewUnitKey(unit), unit);
+  }
+  return [...found.values()];
+}
+
+/** Where a review opens: a whole review on its page, a task's own review in its detail. */
+export const reviewSelection = (unit: OpenReview): LanGroupBoardSelection =>
+  unit.type === "task"
+    ? { type: "task", taskId: unit.taskId }
+    : { type: "review", requirementId: unit.requirementId };
+
+export function reviewsByCard(reviews: ReadonlyArray<OpenReview>, byId: TaskById) {
+  const result = new Map<string, OpenReview[]>();
+  for (const unit of reviews) {
+    const requirement =
+      unit.type === "requirement" ? unit.requirementId : byId.tasks.get(unit.taskId)?.requirementId;
+    const card = requirement
+      ? (byId.requirements.get(requirement)?.parentId ?? requirement)
+      : unit.type === "task"
+        ? unit.taskId
+        : unit.requirementId;
+    append(result, card, unit);
+  }
+  return result;
+}
+
+/** The documents listed directly on this task or requirement. */
+export function cardDocCount(card: BoardCard): number {
+  return (card.type === "task" ? card.task : card.requirement).docLinks.length;
+}
+
+/** A rollup as the personal board's progress bar draws it. */
+export const rollupProgress = (rollup: LanGroupRollup): RequirementProgress => ({
+  done: rollup.done,
+  doing: rollup.doing + rollup.awaitingReview,
+  ready: rollup.waitingAccept,
+  waiting: rollup.blocked,
+  total: rollup.total,
+});
+
+/** A group task's state as the personal board's mark draws it. */
+export function statusMark(status: LanGroupTaskStatus): TaskState {
+  switch (status.type) {
+    case "done":
+    case "archived":
+      return "done";
+    case "doing":
+    case "awaiting-review":
+      return "doing";
+    case "waiting-accept":
+      return "ready";
+    case "blocked":
+      return "waiting";
+  }
+}
+
+/** A sub-requirement's state as one mark, from its rollup. */
+export function rollupMark(rollup: LanGroupRollup): TaskState {
+  if (rollup.total > 0 && rollup.done === rollup.total) return "done";
+  if (rollup.column !== "todo") return "doing";
+  const waiting = rollup.waitingOn;
+  return waiting !== null && (waiting.type === "blocked" || waiting.type === "waits")
+    ? "waiting"
+    : "ready";
+}
+
+/** One row on a requirement card's face: a task right under it, or a sub-requirement. */
+export type CardRow =
+  | { readonly kind: "task"; readonly task: LanGroupTask; readonly status: LanGroupTaskStatus }
+  | {
+      readonly kind: "sub";
+      readonly requirement: LanGroupRequirement;
+      readonly rollup: LanGroupRollup;
+    };
+
+/** What needs someone soonest comes first: stuck, then reviews, work under way, then waits. */
+const RANK = { stuck: 0, review: 1, doing: 2, accept: 3, closed: 4, waits: 5, empty: 6 } as const;
+
+function rowRank(row: CardRow): number | null {
+  if (row.kind === "task") {
+    const status = row.status;
+    switch (status.type) {
+      case "done":
+      case "archived":
+        return null;
+      case "blocked":
+        return status.reason.type === "waits" ? RANK.waits : RANK.stuck;
+      case "awaiting-review":
+        return status.open ? RANK.review : RANK.closed;
+      case "doing":
+        return RANK.doing;
+      case "waiting-accept":
+        return RANK.accept;
+    }
+  }
+  const { rollup } = row;
+  if (rollup.total > 0 && rollup.done === rollup.total) return null;
+  switch (rollup.waitingOn?.type) {
+    case "blocked":
+      return RANK.stuck;
+    case "review":
+      return RANK.review;
+    case "doing":
+      return RANK.doing;
+    case "accept":
+      return RANK.accept;
+    case "waits":
+      return RANK.waits;
+    case undefined:
+      return rollup.total === 0 ? RANK.empty : RANK.closed;
+  }
+}
+
+/**
+ * The rows a card face lists, what matters most first, leaving out finished ones and the task
+ * its red line already names.
+ */
+export function cardRows(card: BoardCard, byId: TaskById): Array<CardRow> {
+  const stuck = card.rollup.waitingOn?.type === "blocked" ? card.rollup.waitingOn.taskId : null;
+  const rows: Array<CardRow> =
+    card.type === "task"
+      ? [{ kind: "task", task: card.task, status: lanGroupTaskStatus(card.task, byId) }]
+      : [
+          ...liveRequirements(byId, card.requirement.id).map((requirement): CardRow => ({
+            kind: "sub",
+            requirement,
+            rollup: lanGroupRollup(requirementTasks(requirement.id, byId), byId),
+          })),
+          ...liveTasksUnder(byId, card.requirement.id).map((task): CardRow => ({
+            kind: "task",
+            task,
+            status: lanGroupTaskStatus(task, byId),
+          })),
+        ];
+  return rows
+    .flatMap((row) => {
+      const rank = rowRank(row);
+      if (rank === null) return [];
+      if (card.type === "requirement" && row.kind === "task" && row.task.id === stuck) return [];
+      return [{ row, rank }];
+    })
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ row }) => row);
+}
+
+/** One row of a requirement's task plan, in plan order. */
+export type PlanRow =
+  | { readonly kind: "sub"; readonly requirement: LanGroupRequirement }
+  | {
+      readonly kind: "task";
+      readonly task: LanGroupTask;
+      /** How far in it is drawn: under a sub-requirement, under the task an AI handed it out from. */
+      readonly depth: number;
+      /** An AI handed it out while working on the row above it. */
+      readonly delegated: boolean;
+      /** Where it moves up or down to (`task.reorder`'s afterId); undefined: it cannot. */
+      readonly upAfter: LanGroupTaskId | null | undefined;
+      readonly downAfter: LanGroupTaskId | undefined;
+    };
+
+function taskPlan(byId: TaskById, requirementId: string, depth: number): Array<PlanRow> {
+  const tasks = liveTasksUnder(byId, requirementId);
+  const ids = new Set<string>(tasks.map((task) => task.id));
+  const roots = tasks.filter((task) => task.origin == null || !ids.has(task.origin.parentTaskId));
+  const rows: Array<PlanRow> = [];
+  const add = (task: LanGroupTask, level: number, at: number) => {
+    const delegated = at === -1;
+    rows.push({
+      kind: "task",
+      task,
+      depth: level,
+      delegated,
+      upAfter: delegated || at < 1 ? undefined : (roots[at - 2]?.id ?? null),
+      downAfter: delegated ? undefined : roots[at + 1]?.id,
+    });
+    for (const child of byId.delegated.get(task.id) ?? []) add(child, level + 1, -1);
+  };
+  roots.forEach((root, at) => add(root, depth, at));
+  return rows;
+}
+
+/** A requirement's plan: each sub-requirement with its tasks indented, then its own tasks. */
+export function planRows(requirement: LanGroupRequirement, byId: TaskById): Array<PlanRow> {
+  return [
+    ...liveRequirements(byId, requirement.id).flatMap((sub): Array<PlanRow> => [
+      { kind: "sub", requirement: sub },
+      ...taskPlan(byId, sub.id, 1),
+    ]),
+    ...taskPlan(byId, requirement.id, 0),
+  ];
+}
+
+/** The other sub-requirements still on the board that wait on this one. */
+export const waitedOnBy = (requirement: LanGroupRequirement, byId: TaskById) =>
+  [...byId.requirements.values()].filter(
+    (other) =>
+      !lanGroupRequirementArchived(other.id, byId) &&
+      pendingRequirements(other, byId).some((wait) => wait.id === requirement.id),
+  );
+
+export function pendingRequirements(requirement: LanGroupRequirement, byId: TaskById) {
+  return requirement.waitsOn.flatMap((id) => {
+    const wait = byId.requirements.get(id);
+    return wait && requirementTasks(id, byId).some((task) => task.column !== "done") ? [wait] : [];
+  });
+}
+
+/** Who may change a requirement: its or its requirement's requester or owner, or the group owner. */
+export function canEditRequirement(
+  requirement: LanGroupRequirement,
+  me: LanGroupMemberId,
+  ownerId: LanGroupMemberId,
+  byId: TaskById,
+): boolean {
+  const parent =
+    requirement.parentId === null ? undefined : byId.requirements.get(requirement.parentId);
+  return (
+    me === ownerId ||
+    [requirement, parent].some((entry) => entry?.requestedBy === me || entry?.ownerId === me)
+  );
+}
+
+/** Who may change a task's documents and place: its requester, its requirement's, or the owner. */
+export function canEditTask(
+  task: LanGroupTask,
+  me: LanGroupMemberId,
+  ownerId: LanGroupMemberId,
+  byId: TaskById,
+): boolean {
+  const requirement =
+    task.requirementId === null ? undefined : byId.requirements.get(task.requirementId);
+  return (
+    me === ownerId ||
+    task.requestedBy === me ||
+    (requirement !== undefined && canEditRequirement(requirement, me, ownerId, byId))
+  );
+}
+
+/** A requirement's whole review: whether it is ready for a verdict, and the items delivered now. */
+export function wholeReview(requirement: LanGroupRequirement, byId: TaskById) {
+  const unit: OpenReview = {
+    type: "requirement",
+    requirementId: requirement.id,
+    reviewer: requirement.reviewer,
+  };
+  const tasks = lanGroupReviewUnitTasks(unit, byId);
+  return {
+    open: lanGroupReviewOpen(unit, byId),
+    missing: tasks.find((task) => task.column !== "done" && task.column !== "review"),
+    items: tasks.filter((task) => task.column === "review").sort(byOrder),
+  };
+}
+
+/**
+ * Whether I give a whole review's verdict: its reviewer, or in the stead of an AI or a reviewer
+ * who left, the requirement's requester or owner, or the group owner.
+ */
+export function canSettleWholeReview(
+  requirement: LanGroupRequirement,
+  me: LanGroupMemberId,
+  ownerId: LanGroupMemberId,
+  members: ReadonlyArray<LanGroupMember>,
+  items: ReadonlyArray<LanGroupTask> = [],
+): boolean {
+  const reviewer = requirement.reviewer;
+  if (reviewer.type === "member" && members.some((member) => member.id === reviewer.memberId)) {
+    return reviewer.memberId === me;
+  }
+  return (
+    (me === ownerId || me === requirement.requestedBy || me === requirement.ownerId) &&
+    !items.some((item) => item.assignee.type === "member" && item.assignee.memberId === me)
+  );
+}
+
+/** What is off the board and can come back: requirements, and tasks whose requirement is on it. */
+export function archivedEntries(byId: TaskById) {
+  return {
+    requirements: [...byId.requirements.values()].filter((entry) =>
+      lanGroupRequirementArchived(entry.id, byId),
+    ),
+    tasks: [...byId.tasks.values()].filter(
+      (task) =>
+        task.archivedAt != null &&
+        (task.requirementId === null || !lanGroupRequirementArchived(task.requirementId, byId)),
+    ),
+  };
+}
+
+/** Whether a document link can go on the board: http or https, as the host requires. */
+export function isDocUrl(value: string): boolean {
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export const reviewKey = (review: LanGroupTaskReview) =>
+  review.mode === "reviewer" ? `reviewer:${assigneeKey(review.reviewer)}` : review.mode;
+
+/** The host's defaultReview rules for a new task without an AI delegation origin. */
+export function defaultTaskReview(
+  requirement: LanGroupRequirement | null,
+  assignee: LanGroupAssignee,
+  me: LanGroupMemberId,
+  groupOwner: LanGroupMemberId,
+): LanGroupTaskReview {
+  if (requirement === null) return { mode: "none" };
+  const doer = assigneeKey(assignee);
+  if (requirement.parentId !== null && assigneeKey(requirement.reviewer) !== doer)
+    return { mode: "with-parent" };
+  const candidates: LanGroupAssignee[] = [
+    ...[me, requirement.ownerId, groupOwner].map((memberId) => ({
+      type: "member" as const,
+      memberId,
+    })),
+    { type: "group-ai" },
+  ];
+  const reviewer = candidates.find((candidate) => assigneeKey(candidate) !== doer);
+  return reviewer ? { mode: "reviewer", reviewer } : { mode: "none" };
 }
