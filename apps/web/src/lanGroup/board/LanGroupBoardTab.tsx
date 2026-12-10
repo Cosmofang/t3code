@@ -42,12 +42,12 @@ export function LanGroupBoardTab({
   const { members, me } = snapshot;
   // A removed task leaves the board; numbers stay as they were when it was on it.
   const tasks = snapshot.tasks.filter((task) => !isRemoved(task));
-  const byId = indexTasks(snapshot.tasks);
+  const byId = indexTasks(snapshot);
   const numbers = taskNumbers(snapshot.tasks);
   const columns = tasksByColumn(tasks);
-  const requirement = sharedRequirement(tasks);
+  const requirement = sharedRequirement(tasks, byId);
   const projectLabel = snapshot.group.groupAi.projectLabel;
-  const selected = selectedTaskId === null ? null : (byId.get(selectedTaskId) ?? null);
+  const selected = selectedTaskId === null ? null : (byId.tasks.get(selectedTaskId) ?? null);
 
   const emptyHint = (column: BoardColumn) =>
     column === "todo"

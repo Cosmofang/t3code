@@ -317,7 +317,7 @@ function ProgressCard({
   const gt = useGT();
   const members = snapshot.members;
   const card = progressCardView(task);
-  const step = nextStep(task, indexTasks(snapshot.tasks), snapshot.group.ownerMemberId);
+  const step = nextStep(task, indexTasks(snapshot), snapshot.group.ownerMemberId);
   const statusLabel: Record<ProgressCardStatus, string> = {
     waiting: gt("Waiting to start"),
     "waiting-approval": gt("Waiting for approval"),

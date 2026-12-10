@@ -86,6 +86,6 @@ it("shows the owner the draft to confirm, and the group's recent tasks", async (
   expect(screen.container.textContent).not.toContain("for your AI");
 
   await expect.element(screen.getByText("Work tasks")).toBeVisible();
-  await page.getByRole("button", { name: /^验收 Excel 导出/ }).click();
-  expect(onOpenTask).toHaveBeenCalledWith("task-review");
+  await page.getByRole("button", { name: /^补空数据导出用例/ }).click();
+  expect(onOpenTask).toHaveBeenCalledWith("task-empty-data");
 });

@@ -35,6 +35,7 @@ const snapshot = (overrides: Partial<LanGroupSnapshot> = {}): LanGroupSnapshot =
     me,
     members: [],
     messages: [message(1, other)],
+    requirements: [],
     tasks: [],
     drafts: [],
     lastSeq: 1,

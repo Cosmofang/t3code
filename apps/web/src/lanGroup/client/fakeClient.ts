@@ -1,24 +1,31 @@
-import type {
-  LanGroupActor,
-  LanGroupAttachment,
-  LanGroupAttachmentId,
-  LanGroupCommand,
-  LanGroupCommandResult,
-  LanGroupDraft,
-  LanGroupDraftId,
-  LanGroupEvent,
-  LanGroupId,
-  LanGroupListResult,
-  LanGroupMember,
-  LanGroupMemberId,
-  LanGroupMessage,
-  LanGroupMessageId,
-  LanGroupPersonalAiState,
-  LanGroupSnapshot,
-  LanGroupStreamItem,
-  LanGroupTask,
-  LanGroupTaskId,
-  LanGroupJobId,
+import {
+  type LanGroupActor,
+  type LanGroupAttachment,
+  type LanGroupAttachmentId,
+  lanGroupBoardIndex,
+  type LanGroupCommand,
+  type LanGroupCommandResult,
+  type LanGroupDocLink,
+  type LanGroupDocLinkId,
+  type LanGroupDraft,
+  type LanGroupDraftId,
+  type LanGroupEvent,
+  type LanGroupId,
+  type LanGroupJobId,
+  type LanGroupListResult,
+  type LanGroupMember,
+  type LanGroupMemberId,
+  type LanGroupMessage,
+  type LanGroupMessageId,
+  type LanGroupPersonalAiState,
+  type LanGroupRequirement,
+  type LanGroupRequirementId,
+  lanGroupReviewUnit,
+  lanGroupReviewUnitTasks,
+  type LanGroupSnapshot,
+  type LanGroupStreamItem,
+  type LanGroupTask,
+  type LanGroupTaskId,
 } from "@t3tools/contracts";
 
 import type { LanGroupClient } from "./LanGroupClient";
@@ -27,7 +34,7 @@ import type { LanGroupClient } from "./LanGroupClient";
 
 /**
  * In-memory data from the prototypes (prototype-v2): the group 导出改造小组 working on
- * 导出支持 Excel. Turn it on with `?lanGroupFake=1` (or localStorage `t3.lanGroup.fake` = "1");
+ * 订单支持 Excel 导出 (sub-requirements 导出功能 and 上线) and 登录页改版, plus standalone tasks. Turn it on with `?lanGroupFake=1` (or localStorage `t3.lanGroup.fake` = "1");
  * pick who you are with `t3.lanGroup.fakeAs` = zhangsan | lisi | xiaowang. Owned by the
  * contract; a line that needs other data builds it in its own directory.
  */
@@ -70,20 +77,22 @@ const members: LanGroupMember[] = [
 ];
 
 const task = (
-  partial: Pick<LanGroupTask, "id" | "title" | "kind" | "assignee" | "column"> &
-    Partial<LanGroupTask>,
+  partial: Pick<LanGroupTask, "id" | "title" | "assignee" | "column"> & Partial<LanGroupTask>,
 ): LanGroupTask => ({
   groupId: GROUP,
-  requirement: "导出支持 Excel",
-  draftId: "draft-excel" as LanGroupDraftId,
+  requirementId: null,
   details: "",
   acceptanceCriteria: [],
+  review: { mode: "none" },
   waitsOn: [],
-  reviews: [],
   requestedBy: ZHANGSAN,
   round: 0,
   returnReason: null,
   progress: null,
+  reviewRound: 0,
+  reviewProgress: null,
+  order: 0,
+  docLinks: [],
   sourceMessageId: null,
   createdAt: at(10),
   updatedAt: at(40),
@@ -91,28 +100,104 @@ const task = (
   ...partial,
 });
 
+const requirement = (
+  partial: Pick<LanGroupRequirement, "id" | "title" | "requestedBy"> & Partial<LanGroupRequirement>,
+): LanGroupRequirement => ({
+  groupId: GROUP,
+  parentId: null,
+  details: "",
+  ownerId: partial.requestedBy,
+  defaultAssignee: null,
+  reviewer: { type: "member", memberId: partial.requestedBy },
+  waitsOn: [],
+  order: 0,
+  docLinks: [],
+  reviewRound: 0,
+  reviewProgress: null,
+  draftId: null,
+  sourceMessageId: null,
+  archivedAt: null,
+  createdAt: at(10),
+  updatedAt: at(40),
+  ...partial,
+});
+
+const docLink = (id: string, title: string, maintainerId: LanGroupMemberId): LanGroupDocLink => ({
+  id: id as LanGroupDocLinkId,
+  title,
+  url: `https://example.feishu.cn/docx/${id}`,
+  maintainerId,
+});
+
+const R_EXCEL = "req-excel" as LanGroupRequirementId;
+const R_EXPORT = "req-excel-export" as LanGroupRequirementId;
+const R_LAUNCH = "req-excel-launch" as LanGroupRequirementId;
+const R_LOGIN = "req-login" as LanGroupRequirementId;
+
+const requirements: LanGroupRequirement[] = [
+  requirement({
+    id: R_EXCEL,
+    title: "订单支持 Excel 导出",
+    details: "财务月底要用 Excel 对账，旧的 CSV 导出保留。",
+    requestedBy: ZHANGSAN,
+    draftId: "draft-excel" as LanGroupDraftId,
+    sourceMessageId: "msg-3" as LanGroupMessageId,
+    docLinks: [docLink("doc-prd", "需求文档：订单 Excel 导出", ZHANGSAN)],
+  }),
+  requirement({
+    id: R_EXPORT,
+    parentId: R_EXCEL,
+    title: "导出功能",
+    requestedBy: ZHANGSAN,
+    reviewer: { type: "member", memberId: LISI },
+    docLinks: [docLink("doc-api", "导出接口设计", LISI)],
+  }),
+  requirement({
+    id: R_LAUNCH,
+    parentId: R_EXCEL,
+    title: "上线",
+    requestedBy: ZHANGSAN,
+    waitsOn: [R_EXPORT],
+    order: 1,
+  }),
+  requirement({
+    id: R_LOGIN,
+    title: "登录页改版",
+    requestedBy: LISI,
+    order: 1,
+  }),
+];
+
 const T1 = "task-fields" as LanGroupTaskId;
 const T2 = "task-export" as LanGroupTaskId;
 const T3 = "task-tests" as LanGroupTaskId;
-const T4 = "task-review" as LanGroupTaskId;
+const T_EMPTY = "task-empty-data" as LanGroupTaskId;
+const T_NOTES = "task-notes" as LanGroupTaskId;
+const T_RELEASE = "task-release" as LanGroupTaskId;
+const T_LOGIN = "task-login" as LanGroupTaskId;
+const T_SAMPLES = "task-samples" as LanGroupTaskId;
+const T_HEADER = "task-csv-header" as LanGroupTaskId;
 
 const tasks: LanGroupTask[] = [
   task({
     id: T1,
+    requirementId: R_EXPORT,
     title: "确认导出字段",
     details: "订单号、客户名称、实付金额、下单时间，按这个顺序。",
-    kind: "work",
     assignee: { type: "member", memberId: XIAOWANG },
+    review: { mode: "reviewer", reviewer: { type: "member", memberId: ZHANGSAN } },
     column: "done",
     completedAt: at(20),
   }),
   task({
     id: T2,
+    requirementId: R_EXPORT,
+    order: 1,
     title: "改导出代码",
     details: "新增 .xlsx 导出，保留旧的 CSV 导出。",
     acceptanceCriteria: ["下载的 .xlsx 文件能用 Excel 打开", "表头依次为订单号、金额、下单时间"],
-    kind: "work",
     assignee: { type: "group-ai" },
+    review: { mode: "reviewer", reviewer: { type: "member", memberId: LISI } },
     waitsOn: [T1],
     column: "done",
     completedAt: at(36),
@@ -130,13 +215,16 @@ const tasks: LanGroupTask[] = [
   }),
   task({
     id: T3,
+    requirementId: R_EXPORT,
+    order: 2,
     title: "补导出测试",
     details: "为 .xlsx 导出补齐空数据、中文表头、金额格式三组测试。",
     acceptanceCriteria: ["三组测试都通过"],
-    kind: "work",
     assignee: { type: "member-ai", memberId: LISI },
+    review: { mode: "with-parent" },
     waitsOn: [T2],
     column: "doing",
+    docLinks: [docLink("doc-cases", "导出测试用例", LISI)],
     progress: {
       round: 0,
       stage: "pr-opened",
@@ -146,30 +234,75 @@ const tasks: LanGroupTask[] = [
       branch: "lan/export-excel-tests",
       summary: null,
       screenshots: [],
+      accepted: true,
       updatedAt: at(41),
     },
   }),
   task({
-    id: T4,
-    title: "验收 Excel 导出",
-    details: "核对文件、字段和金额格式。",
-    acceptanceCriteria: [
-      "下载的 .xlsx 文件能用 Excel 打开",
-      "表头依次为订单号、金额、下单时间",
-      "金额保留两位小数，空数据只导出表头",
-    ],
-    kind: "review",
-    assignee: { type: "member", memberId: LISI },
-    waitsOn: [T3],
-    reviews: [T3],
+    id: T_EMPTY,
+    requirementId: R_EXPORT,
+    order: 3,
+    title: "补空数据导出用例",
+    details: "订单为空时只导出表头。",
+    assignee: { type: "group-ai" },
+    review: { mode: "with-parent" },
     column: "todo",
+    origin: {
+      dispatchedBy: { type: "member-ai", memberId: LISI },
+      parentTaskId: T3,
+      rootTaskId: T3,
+      depth: 1,
+    },
+    createdAt: at(42),
+    updatedAt: at(42),
+  }),
+  task({
+    id: T_NOTES,
+    requirementId: R_EXPORT,
+    order: 4,
+    title: "写导出使用说明",
+    assignee: { type: "member", memberId: XIAOWANG },
+    review: { mode: "with-parent" },
+    column: "review",
+  }),
+  task({
+    id: T_RELEASE,
+    requirementId: R_LAUNCH,
+    title: "发布到生产环境",
+    assignee: { type: "group-ai" },
+    review: { mode: "with-parent" },
+    column: "todo",
+  }),
+  task({
+    id: T_LOGIN,
+    requirementId: R_LOGIN,
+    title: "按新设计稿改登录页",
+    assignee: { type: "member-ai", memberId: XIAOWANG },
+    review: { mode: "reviewer", reviewer: { type: "member", memberId: LISI } },
+    requestedBy: LISI,
+    column: "todo",
+  }),
+  task({
+    id: T_SAMPLES,
+    title: "整理财务部历史 CSV 样本",
+    assignee: { type: "member", memberId: XIAOWANG },
+    requestedBy: LISI,
+    column: "todo",
+  }),
+  task({
+    id: T_HEADER,
+    order: 1,
+    title: "修复 CSV 表头乱码",
+    assignee: { type: "group-ai" },
+    column: "done",
+    completedAt: at(30),
   }),
 ];
 
 const drafts: LanGroupDraft[] = [
   {
     id: "draft-excel" as LanGroupDraftId,
-    title: "导出支持 Excel",
+    title: "订单支持 Excel 导出",
     requestedBy: ZHANGSAN,
     sourceMessageId: "msg-3" as LanGroupMessageId,
     status: "confirmed",
@@ -292,6 +425,7 @@ export function createFakeLanGroupClient(
     me,
     members,
     messages,
+    requirements,
     tasks,
     drafts,
     ...extra,
@@ -330,7 +464,7 @@ export function createFakeLanGroupClient(
             title: "补导出测试",
             details: "为 .xlsx 导出补齐空数据、中文表头、金额格式三组测试。",
             acceptanceCriteria: ["三组测试都通过"],
-            requirement: "导出支持 Excel",
+            requirement: "订单支持 Excel 导出 · 导出功能",
           },
           returnReason: null,
           baseBranch: "lan/export-excel",
@@ -375,6 +509,15 @@ export function createFakeLanGroupClient(
         state = {
           ...state,
           messages: [...state.messages.filter((m) => m.id !== event.message.id), event.message],
+        };
+        break;
+      case "requirement.upserted":
+        state = {
+          ...state,
+          requirements: [
+            ...state.requirements.filter((r) => r.id !== event.requirement.id),
+            event.requirement,
+          ],
         };
         break;
       case "task.upserted":
@@ -445,6 +588,67 @@ export function createFakeLanGroupClient(
     if (current) emit({ type: "task.upserted", task: { ...current, ...fields, updatedAt: now() } });
   };
 
+  const updateRequirement = (
+    id: LanGroupRequirementId,
+    patch: { readonly [K in keyof LanGroupRequirement]?: LanGroupRequirement[K] | undefined },
+  ) => {
+    const current = state.requirements.find((r) => r.id === id);
+    const fields = Object.fromEntries(
+      Object.entries(patch).filter(([, value]) => value !== undefined),
+    ) as Partial<LanGroupRequirement>;
+    if (current) {
+      emit({
+        type: "requirement.upserted",
+        requirement: { ...current, ...fields, updatedAt: now() },
+      });
+    }
+  };
+  const taskOf = (id: LanGroupTaskId) => state.tasks.find((t) => t.id === id);
+  const returnTask = (id: LanGroupTaskId, reason: string) => {
+    const current = taskOf(id);
+    if (current === undefined) return;
+    updateTask(id, {
+      column: "todo",
+      round: current.round + 1,
+      roundKind: "returned",
+      returnReason: reason,
+      completedAt: null,
+      progress: current.progress && {
+        ...current.progress,
+        round: current.round + 1,
+        stage: "offered",
+        accepted: false,
+        updatedAt: now(),
+      },
+    });
+  };
+  const siblingsOf = (requirementId: LanGroupRequirementId | null) =>
+    state.tasks.filter((t) => t.requirementId === requirementId && t.archivedAt == null);
+  let createdRequirements = 0;
+  let createdLinks = 0;
+  type DocTarget = Extract<LanGroupCommand, { type: "docLink.add" }>["target"];
+  const docLinksOf = (target: DocTarget) =>
+    target.type === "task"
+      ? (taskOf(target.taskId)?.docLinks ?? [])
+      : (state.requirements.find((r) => r.id === target.requirementId)?.docLinks ?? []);
+  const setDocLinks = (target: DocTarget, docLinks: ReadonlyArray<LanGroupDocLink>) =>
+    target.type === "task"
+      ? updateTask(target.taskId, { docLinks })
+      : updateRequirement(target.requirementId, { docLinks });
+  /** Puts the moving item right after afterId among its siblings and renumbers them. */
+  const placeAfter = <T extends { readonly id: string; readonly order: number }>(
+    siblings: ReadonlyArray<T>,
+    moving: T,
+    afterId: string | null,
+    save: (item: T, order: number) => void,
+  ) => {
+    const rest = siblings.filter((t) => t.id !== moving.id).toSorted((a, b) => a.order - b.order);
+    const index = afterId === null ? 0 : rest.findIndex((t) => t.id === afterId) + 1;
+    [...rest.slice(0, index), moving, ...rest.slice(index)].forEach((item, order) => {
+      if (item.order !== order) save(item, order);
+    });
+  };
+
   // Uploaded files, shown from data URLs since nothing stores them.
   const files = new Map<
     string,
@@ -462,8 +666,6 @@ export function createFakeLanGroupClient(
       task: task({
         id,
         column: "todo",
-        requirement: null,
-        draftId: null,
         requestedBy: me,
         createdAt: madeAt,
         updatedAt: madeAt,
@@ -498,7 +700,6 @@ export function createFakeLanGroupClient(
             taskIds.push(
               addTask({
                 ...step,
-                kind: "work",
                 waitsOn:
                   command.workPlan.mode === "sequential" && previous !== undefined
                     ? [previous]
@@ -540,10 +741,29 @@ export function createFakeLanGroupClient(
           draft: { ...draft, status: command.type === "draft.confirm" ? "confirmed" : "discarded" },
         });
         if (command.type === "draft.confirm") {
+          // As the host does it: one requirement; a review in the draft reviews the work it names.
+          const requirementId = `req-${draft.id}` as LanGroupRequirementId;
+          emit({
+            type: "requirement.upserted",
+            requirement: requirement({
+              id: requirementId,
+              title: draft.title,
+              requestedBy: draft.requestedBy,
+              draftId: draft.id,
+              sourceMessageId: draft.sourceMessageId,
+              order: state.requirements.filter((r) => r.parentId === null).length,
+            }),
+          });
+          const work = draft.tasks.filter((t) => t.kind === "work");
+          const reviews = draft.tasks.filter((t) => t.kind === "review");
           const ids = new Map(
-            draft.tasks.map((t) => [t.ref, `task-${draft.id}-${t.ref}` as LanGroupTaskId]),
+            work.map((t) => [t.ref, `task-${draft.id}-${t.ref}` as LanGroupTaskId]),
           );
-          for (const t of draft.tasks) {
+          for (const [order, t] of work.entries()) {
+            const reviewer = reviews.find((r) => r.reviews.includes(t.ref))?.assignee ?? {
+              type: "member" as const,
+              memberId: draft.requestedBy,
+            };
             emit({
               type: "task.upserted",
               task: task({
@@ -551,13 +771,15 @@ export function createFakeLanGroupClient(
                 title: t.title,
                 details: t.details,
                 acceptanceCriteria: t.acceptanceCriteria,
-                kind: t.kind,
                 assignee: t.assignee,
+                review: { mode: "reviewer", reviewer },
                 column: "todo",
-                requirement: draft.title,
-                draftId: draft.id,
-                waitsOn: t.waitsOn.flatMap((ref) => ids.get(ref) ?? []),
-                reviews: t.reviews.flatMap((ref) => ids.get(ref) ?? []),
+                requirementId,
+                order,
+                waitsOn: t.waitsOn.flatMap((ref) => {
+                  const review = reviews.find((r) => r.ref === ref);
+                  return (review?.reviews ?? [ref]).flatMap((id) => ids.get(id) ?? []);
+                }),
                 requestedBy: draft.requestedBy,
               }),
             });
@@ -566,10 +788,10 @@ export function createFakeLanGroupClient(
         return {};
       }
       case "task.complete": {
-        // Work someone accepts waits for its review.
-        const reviewed = state.tasks.some(
-          (t) => t.kind === "review" && t.archivedAt == null && t.reviews.includes(command.taskId),
-        );
+        const current = taskOf(command.taskId);
+        if (current === undefined) return {};
+        // Delivered work someone reviews waits for that review.
+        const reviewed = lanGroupReviewUnit(current, lanGroupBoardIndex(state)).type !== "none";
         updateTask(
           command.taskId,
           reviewed ? { column: "review" } : { column: "done", completedAt: now() },
@@ -577,35 +799,116 @@ export function createFakeLanGroupClient(
         return {};
       }
       case "review.pass": {
-        const review = state.tasks.find((t) => t.id === command.taskId);
-        updateTask(command.taskId, { column: "done", completedAt: now() });
-        for (const id of review?.reviews ?? [])
-          updateTask(id, { column: "done", completedAt: now() });
+        const current = taskOf(command.taskId);
+        if (current === undefined) return {};
+        const index = lanGroupBoardIndex(state);
+        const unit = lanGroupReviewUnit(current, index);
+        // In a whole review one task passes at a time; its own review passes all that goes with it.
+        const passing = unit.type === "task" ? lanGroupReviewUnitTasks(unit, index) : [current];
+        for (const t of passing) updateTask(t.id, { column: "done", completedAt: now() });
         return {};
       }
-      case "review.return": {
-        // As the host does it: the work starts its next round from todo with the reason, and the
-        // review waits in todo until that round is done.
-        const review = state.tasks.find((t) => t.id === command.taskId);
-        for (const id of review?.reviews ?? []) {
-          const reviewed = state.tasks.find((t) => t.id === id);
-          if (reviewed === undefined) continue;
-          updateTask(id, {
-            column: "todo",
-            round: reviewed.round + 1,
-            returnReason: command.reason,
-            completedAt: null,
-            progress: reviewed.progress && {
-              ...reviewed.progress,
-              round: reviewed.round + 1,
-              stage: "offered",
-              updatedAt: now(),
-            },
-          });
+      case "review.return":
+        returnTask(command.taskId, command.reason);
+        return {};
+      case "requirement.review": {
+        const index = lanGroupBoardIndex(state);
+        const target = index.requirements.get(command.requirementId);
+        if (target === undefined) return {};
+        const items = lanGroupReviewUnitTasks(
+          { type: "requirement", requirementId: target.id, reviewer: target.reviewer },
+          index,
+        ).filter((t) => t.column === "review");
+        for (const t of items) {
+          const returned = command.returns.find((entry) => entry.taskId === t.id);
+          if (returned === undefined) updateTask(t.id, { column: "done", completedAt: now() });
+          else returnTask(t.id, returned.reason);
         }
-        updateTask(command.taskId, { column: "todo" });
+        updateRequirement(target.id, { reviewRound: target.reviewRound + 1 });
         return {};
       }
+      case "requirement.create": {
+        createdRequirements += 1;
+        const id = `req-local-${createdRequirements}` as LanGroupRequirementId;
+        emit({
+          type: "requirement.upserted",
+          requirement: requirement({
+            id,
+            parentId: command.parentId,
+            title: command.title,
+            details: command.details,
+            requestedBy: me,
+            ownerId: command.ownerId ?? me,
+            defaultAssignee: command.defaultAssignee ?? null,
+            reviewer: command.reviewer ?? { type: "member", memberId: me },
+            waitsOn: command.waitsOn ?? [],
+            order: state.requirements.filter((r) => r.parentId === command.parentId).length,
+            createdAt: now(),
+            updatedAt: now(),
+          }),
+        });
+        return { requirementId: id };
+      }
+      case "requirement.update": {
+        const { type: _type, requirementId, ...fields } = command;
+        updateRequirement(requirementId, fields);
+        return {};
+      }
+      case "requirement.reorder": {
+        const moving = state.requirements.find((r) => r.id === command.requirementId);
+        if (moving === undefined) return {};
+        placeAfter(
+          state.requirements.filter((r) => r.parentId === moving.parentId),
+          moving,
+          command.afterId,
+          (r, order) => updateRequirement(r.id, { order }),
+        );
+        return {};
+      }
+      case "requirement.archive":
+        updateRequirement(command.requirementId, { archivedAt: now() });
+        return {};
+      case "requirement.restore":
+        updateRequirement(command.requirementId, { archivedAt: null });
+        return {};
+      case "task.restore":
+        updateTask(command.taskId, { archivedAt: null });
+        return {};
+      case "task.move":
+        updateTask(command.taskId, {
+          requirementId: command.requirementId,
+          order: siblingsOf(command.requirementId).length,
+        });
+        return {};
+      case "task.reorder": {
+        const moving = taskOf(command.taskId);
+        if (moving === undefined) return {};
+        placeAfter(siblingsOf(moving.requirementId), moving, command.afterId, (t, order) =>
+          updateTask(t.id, { order }),
+        );
+        return {};
+      }
+      case "task.setReview":
+        updateTask(command.taskId, { review: command.review });
+        return {};
+      case "task.setWaitsOn":
+        updateTask(command.taskId, { waitsOn: command.waitsOn });
+        return {};
+      case "docLink.add": {
+        createdLinks += 1;
+        const id = `doc-local-${createdLinks}` as LanGroupDocLinkId;
+        setDocLinks(command.target, [
+          ...docLinksOf(command.target),
+          { id, title: command.title, url: command.url, maintainerId: command.maintainerId ?? me },
+        ]);
+        return { docLinkId: id };
+      }
+      case "docLink.remove":
+        setDocLinks(
+          command.target,
+          docLinksOf(command.target).filter((link) => link.id !== command.docLinkId),
+        );
+        return {};
       case "group.update": {
         const groupAi = state.group.groupAi;
         emit({
@@ -640,26 +943,26 @@ export function createFakeLanGroupClient(
         return { attachmentId: id };
       }
       case "task.create": {
+        const requirementId = command.requirementId ?? null;
+        const parent = state.requirements.find((r) => r.id === requirementId);
         const workId = addTask({
           title: command.title,
           details: command.details,
           acceptanceCriteria: command.acceptanceCriteria,
-          kind: "work",
-          assignee: command.assignee,
+          assignee: command.assignee ?? parent?.defaultAssignee ?? { type: "member", memberId: me },
+          requirementId,
+          order: siblingsOf(requirementId).length,
+          review:
+            command.review ??
+            (parent === undefined
+              ? { mode: "none" }
+              : parent.parentId !== null
+                ? { mode: "with-parent" }
+                : { mode: "reviewer", reviewer: { type: "member", memberId: me } }),
           waitsOn: command.waitsOn,
           attachments: filesOf(command.attachmentIds),
         });
-        if (command.reviewer === undefined) return { taskIds: [workId] };
-        const reviewId = addTask({
-          title: command.title,
-          details: command.details,
-          acceptanceCriteria: command.acceptanceCriteria,
-          kind: "review",
-          assignee: command.reviewer,
-          waitsOn: [],
-          reviews: [workId],
-        });
-        return { taskIds: [workId, reviewId] };
+        return { taskIds: [workId] };
       }
       case "task.update": {
         const { type: _type, taskId, ...fields } = command;

@@ -21,7 +21,49 @@ import { LanGroupBoardTab } from "./LanGroupBoardTab";
 
 const GROUP = "group-export" as LanGroupId;
 const TESTS = "task-tests" as LanGroupTaskId;
-const REVIEW = "task-review" as LanGroupTaskId;
+const RELEASE = "task-release" as LanGroupTaskId;
+
+/**
+ * Prototype 02 on its own: fields and export done, 李四's AI on the tests (李四 reviews them),
+ * and 小王's release waiting on the tests, all asked for by 张三.
+ */
+const prototype02 = (tasks: ReadonlyArray<LanGroupTask>): ReadonlyArray<LanGroupTask> => {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const base = byId.get(TESTS)!;
+  const fields = byId.get("task-fields" as LanGroupTaskId)!;
+  const exporting = byId.get("task-export" as LanGroupTaskId)!;
+  const standalone = { requirementId: null, review: { mode: "none" } } as const;
+  return [
+    { ...fields, ...standalone },
+    { ...exporting, ...standalone },
+    {
+      ...base,
+      requirementId: null,
+      docLinks: [],
+      review: {
+        mode: "reviewer",
+        reviewer: { type: "member", memberId: "member-lisi" as LanGroupMemberId },
+      },
+    },
+    {
+      ...base,
+      ...standalone,
+      id: RELEASE,
+      title: "验收 Excel 导出",
+      details: "核对文件、字段和金额格式。",
+      acceptanceCriteria: [
+        "下载的 .xlsx 文件能用 Excel 打开",
+        "表头依次为订单号、金额、下单时间",
+        "金额保留两位小数，空数据只导出表头",
+      ],
+      assignee: { type: "member", memberId: "member-xiaowang" as LanGroupMemberId },
+      waitsOn: [TESTS],
+      docLinks: [],
+      column: "todo",
+      progress: null,
+    },
+  ];
+};
 
 /** Prototype 03: 李四's AI finished the tests and they wait for 李四's review. */
 const readyForReview = (task: LanGroupTask): LanGroupTask =>
@@ -39,9 +81,7 @@ const readyForReview = (task: LanGroupTask): LanGroupTask =>
           ],
         },
       }
-    : task.id === REVIEW
-      ? { ...task, column: "review" }
-      : task;
+    : task;
 
 interface FakeGroup extends Disposable {
   /** The task as the page last heard of it. */
@@ -70,6 +110,7 @@ function fakeGroup(
   who: "zhangsan" | "lisi",
   atReview: boolean,
   shape: (tasks: ReadonlyArray<LanGroupTask>) => ReadonlyArray<LanGroupTask> = (tasks) => tasks,
+  base = prototype02,
 ): FakeGroup {
   localStorage.setItem("t3.lanGroup.fakeAs", who);
   const client = createFakeLanGroupClient();
@@ -94,11 +135,11 @@ function fakeGroup(
         title: command.title,
         details: command.details,
         acceptanceCriteria: command.acceptanceCriteria,
-        assignee: command.assignee,
+        assignee: command.assignee ?? { type: "group-ai" },
         waitsOn: command.waitsOn,
         column: "todo",
         progress: null,
-        requirement: null,
+        review: { mode: "none" },
       };
       await push({ type: "task.upserted", task: created });
       return { taskIds: [created.id] };
@@ -112,7 +153,9 @@ function fakeGroup(
                 snapshot: {
                   ...item.snapshot,
                   tasks: shape(
-                    atReview ? item.snapshot.tasks.map(readyForReview) : item.snapshot.tasks,
+                    atReview
+                      ? base(item.snapshot.tasks).map(readyForReview)
+                      : base(item.snapshot.tasks),
                   ),
                 },
               }
@@ -181,10 +224,10 @@ describe("LanGroupBoardTab", () => {
     expect(screen.container.textContent).not.toContain("Pass");
   });
 
-  it("lets the reviewer pass the review of prototype 03", async () => {
+  it("lets the reviewer pass the delivered work of prototype 03", async () => {
     using _group = fakeGroup("lisi", true);
     await page.viewport(1240, 860);
-    await using screen = await render(<Board initial={REVIEW} />);
+    await using screen = await render(<Board initial={TESTS} />);
 
     await expect.element(screen.getByText("Open the review")).toBeVisible();
     await expect.element(screen.getByText("Checks passed")).toBeVisible();
@@ -192,13 +235,9 @@ describe("LanGroupBoardTab", () => {
     await expect.element(screen.getByText("订单导出.png")).toBeVisible();
     await page.getByRole("button", { name: "Pass", exact: true }).click();
 
-    await expect
-      .element(screen.getByText("Passed. The task and the work it checked are done."))
-      .toBeVisible();
-    await expect.element(screen.getByText("4 / 4 done")).toBeVisible();
+    await expect.element(screen.getByText("3 / 4 done")).toBeVisible();
     const done = page.getByRole("region", { name: "Done" });
     await expect.element(done.getByText("补导出测试", { exact: true })).toBeInTheDocument();
-    await expect.element(done.getByText("验收 Excel 导出", { exact: true })).toBeInTheDocument();
     await expect
       .element(page.getByRole("button", { name: "Pass", exact: true }))
       .not.toBeInTheDocument();
@@ -207,7 +246,7 @@ describe("LanGroupBoardTab", () => {
   it("asks the reviewer for a reason before sending the work back", async () => {
     using group = fakeGroup("lisi", true);
     await page.viewport(1240, 860);
-    await using screen = await render(<Board initial={REVIEW} />);
+    await using screen = await render(<Board initial={TESTS} />);
 
     await page.getByRole("button", { name: "Send back with a reason…" }).click();
     const send = page.getByRole("button", { name: "Send back", exact: true });
@@ -220,14 +259,11 @@ describe("LanGroupBoardTab", () => {
         screen.getByText("Sent back. Whoever did the work gets your reason for their next round."),
       )
       .toBeVisible();
-    // The AI's work and the review both go back to do; the AI gets the reason.
+    // The AI's work goes back to do with the reason for its next round.
     const todo = page.getByRole("region", { name: "To do" });
     await expect.element(todo.getByText("补导出测试", { exact: true })).toBeInTheDocument();
-    await expect.element(todo.getByText("验收 Excel 导出", { exact: true })).toBeInTheDocument();
     await expect.element(screen.getByText("Sent back, round 2")).toBeVisible();
-    await expect
-      .element(screen.getByText("Sent back last time: 金额没有保留两位小数。"))
-      .toBeVisible();
+    await expect.element(screen.getByText("Why it was sent back")).toBeVisible();
     await expect
       .element(page.getByRole("button", { name: "Pass", exact: true }))
       .not.toBeInTheDocument();
@@ -243,7 +279,6 @@ describe("LanGroupBoardTab", () => {
         progress: tests.progress && { ...tests.progress, stage: "awaiting-review" },
       },
     });
-    await group.push({ type: "task.upserted", task: { ...group.task(REVIEW), column: "review" } });
     await expect.element(page.getByRole("button", { name: "Pass", exact: true })).toBeVisible();
     expect(screen.container.textContent).not.toContain(
       "Sent back. Whoever did the work gets your reason",
@@ -301,7 +336,7 @@ describe("LanGroupBoardTab", () => {
       type: "task.create",
       title: "写发布说明",
       assignee: { type: "group-ai" },
-      reviewer: { type: "member", memberId: "member-lisi" },
+      review: { mode: "reviewer", reviewer: { type: "member", memberId: "member-lisi" } },
     });
   });
 
@@ -341,11 +376,10 @@ describe("LanGroupBoardTab", () => {
     using group = fakeGroup("lisi", false, (tasks) => [
       ...tasks,
       {
-        ...tasks.find((task) => task.id === REVIEW)!,
+        ...tasks.find((task) => task.id === RELEASE)!,
         id: "task-sign-off" as LanGroupTaskId,
         title: "确认金额格式",
-        kind: "work",
-        reviews: [],
+        assignee: { type: "member", memberId: "member-lisi" as LanGroupMemberId },
         waitsOn: [],
       },
     ]);
@@ -378,13 +412,11 @@ describe("LanGroupBoardTab", () => {
     using group = fakeGroup("lisi", false, (tasks) => [
       ...tasks,
       {
-        ...tasks.find((task) => task.id === REVIEW)!,
+        ...tasks.find((task) => task.id === RELEASE)!,
         id: "task-sign-off" as LanGroupTaskId,
         title: "确认金额格式",
-        kind: "work",
         assignee: { type: "group-ai" },
         handedOnBy: "member-lisi" as LanGroupMemberId,
-        reviews: [],
         waitsOn: [],
         progress: null,
       },
@@ -405,7 +437,7 @@ describe("LanGroupBoardTab", () => {
   it("lets the task's requester edit and delete it before it starts, and nobody else", async () => {
     using group = fakeGroup("zhangsan", false);
     await page.viewport(1240, 860);
-    await using screen = await render(<Board initial={REVIEW} />);
+    await using screen = await render(<Board initial={RELEASE} />);
 
     await page.getByRole("button", { name: "Edit…" }).click();
     const title = page.getByRole("textbox", { name: "Title" });
@@ -414,7 +446,7 @@ describe("LanGroupBoardTab", () => {
     await page.getByRole("button", { name: "Save" }).click();
     expect(group.sent[0]).toEqual({
       type: "task.update",
-      taskId: REVIEW,
+      taskId: RELEASE,
       title: "验收 Excel 和 CSV 导出",
       details: "核对文件、字段和金额格式。",
       acceptanceCriteria: [
@@ -429,7 +461,7 @@ describe("LanGroupBoardTab", () => {
       .element(screen.getByText(/^It leaves the group board and never counts as done/))
       .toBeVisible();
     await page.getByRole("button", { name: "Delete", exact: true }).click();
-    expect(group.sent[1]).toEqual({ type: "task.delete", taskId: REVIEW });
+    expect(group.sent[1]).toEqual({ type: "task.delete", taskId: RELEASE });
     await expect.element(screen.getByText("Deleted. The task is off the board.")).toBeVisible();
   });
 
@@ -441,9 +473,9 @@ describe("LanGroupBoardTab", () => {
       await expect.element(screen.getByText("Checks running")).toBeVisible();
       await expect.element(page.getByRole("button", { name: "Edit…" })).not.toBeInTheDocument();
     }
-    // 李四 neither asked for the review nor owns the group.
+    // 李四 neither asked for the release nor owns the group.
     using _group = fakeGroup("lisi", false);
-    await using screen = await render(<Board initial={REVIEW} />);
+    await using screen = await render(<Board initial={RELEASE} />);
     await expect.element(screen.getByText("Task details")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Edit…" })).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Delete…" })).not.toBeInTheDocument();

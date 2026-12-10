@@ -120,7 +120,7 @@ export function LanGroupNewTaskDialog({
         acceptanceCriteria,
         assignee,
         waitsOn: after === undefined ? [] : [after.id],
-        ...(reviewer === null ? {} : { reviewer }),
+        ...(reviewer === null ? {} : { review: { mode: "reviewer", reviewer } }),
       });
       const created = result.taskIds?.[0];
       onClose();

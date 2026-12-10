@@ -182,7 +182,9 @@ it.effect("moves an old board to requirements once, losing no task, round or pul
         layerBoard.pipe(Layer.provide(readable), Layer.provide(SecureRandom.layerWebCrypto)),
       ),
     );
-    const byId = new Map(board.tasks.map((task) => [task.id, task]));
+    const byId = new Map<string, (typeof board.tasks)[number]>(
+      board.tasks.map((task) => [task.id, task]),
+    );
     // Every work task is still there; the reviews are no tasks any more.
     assert.deepStrictEqual(
       board.tasks.map((task) => task.id),

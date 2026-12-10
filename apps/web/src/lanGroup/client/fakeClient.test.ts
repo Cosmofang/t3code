@@ -1,12 +1,16 @@
-import type {
-  LanGroupId,
-  LanGroupJobRequest,
-  LanGroupMemberId,
-  LanGroupSnapshot,
-  LanGroupStreamItem,
-  LanGroupTaskChangeProposal,
-  LanGroupTaskChangeId,
-  LanGroupTaskId,
+import {
+  lanGroupBoardIndex,
+  type LanGroupId,
+  lanGroupInheritedDocLinks,
+  type LanGroupJobRequest,
+  type LanGroupMemberId,
+  lanGroupRequirementTasks,
+  lanGroupRollup,
+  type LanGroupSnapshot,
+  type LanGroupStreamItem,
+  type LanGroupTaskChangeProposal,
+  type LanGroupTaskChangeId,
+  type LanGroupTaskId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -68,6 +72,29 @@ function fakeGroup() {
 }
 
 describe("the fake LAN group client", () => {
+  it("shows requirements with sub-requirements, rollups and doc links", () => {
+    const { view } = fakeGroup();
+    const snapshot = view();
+    const index = lanGroupBoardIndex(snapshot);
+    const byTitle = (title: string) => snapshot.requirements.find((r) => r.title === title)!;
+    const excel = byTitle("订单支持 Excel 导出");
+    expect(
+      snapshot.requirements.filter((r) => r.parentId === excel.id).map((r) => r.title),
+    ).toEqual(["导出功能", "上线"]);
+    const rollup = lanGroupRollup(lanGroupRequirementTasks(excel.id, index), index);
+    expect([rollup.total, rollup.done, rollup.doing, rollup.column]).toEqual([6, 2, 1, "doing"]);
+    const login = lanGroupRollup(lanGroupRequirementTasks(byTitle("登录页改版").id, index), index);
+    expect(login.waitingOn).toMatchObject({ type: "blocked", reason: { type: "cannot-start" } });
+    const handedOut = snapshot.tasks.find((t) => t.origin?.parentTaskId === T3);
+    expect(handedOut?.requirementId).toBe(byTitle("导出功能").id);
+    const links = [
+      ...lanGroupInheritedDocLinks({ type: "task", taskId: T3 }, index).map((e) => e.link),
+      ...snapshot.tasks.find((t) => t.id === T3)!.docLinks,
+    ];
+    expect(links).toHaveLength(3);
+    expect(snapshot.tasks.filter((t) => t.requirementId === null)).toHaveLength(2);
+  });
+
   it("keeps uploaded files to show, and sends them with a message or a new task", async () => {
     const { client, send, view } = fakeGroup();
     const { attachmentId } = await send({
