@@ -71,9 +71,12 @@ export function applyLanGroupStreamItem(
       return { ...state, snapshot: { ...next, readSeq: Math.max(next.readSeq, event.readSeq) } };
     case "reads.updated": {
       const moved = new Map(event.reads.map((read) => [read.memberId, read.readSeq]));
+      // Read positions only go forward; a late event never moves one back.
       const members = next.members.map((member) => {
         const readSeq = moved.get(member.id);
-        return readSeq === undefined ? member : { ...member, readSeq };
+        return readSeq === undefined || readSeq <= (member.readSeq ?? 0)
+          ? member
+          : { ...member, readSeq };
       });
       return { ...state, snapshot: { ...next, members } };
     }

@@ -6,7 +6,7 @@ import type {
   LanGroupMessage,
   LanGroupMessageId,
 } from "@t3tools/contracts";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { assert, describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -112,18 +112,22 @@ describe("LanGroupView", () => {
       .toHaveAttribute("aria-selected", "true");
   });
 
-  it("marks messages read only once the newest is on screen", async () => {
+  it("marks messages read up to the newest one that has been on screen", async () => {
     using group = fakeGroup("zhangsan");
     await using screen = await render(<Group height="h-[320px]" />);
     await expect.element(screen.getByRole("separator")).toBeVisible();
-    // The page in front, but the chat still at the unread divider.
+    // The page in front, the chat at the unread divider: what shows counts, not the rest.
     await textbox().click();
     await expect.element(textbox()).toHaveFocus();
-    expect(group.calls("read.mark")).toEqual([]);
+    await vi.waitFor(() => expect(group.calls("read.mark")).toHaveLength(1));
+    const [first] = group.calls("read.mark");
+    assert(first?.type === "read.mark");
+    expect(first.seq).toBeGreaterThan(6);
+    expect(first.seq).toBeLessThan(9);
     const scroller = screen.getByRole("region", { name: "Chat" }).element().firstElementChild!;
     scroller.scrollTop = scroller.scrollHeight;
     await vi.waitFor(() =>
-      expect(group.calls("read.mark")).toEqual([{ type: "read.mark", seq: 9 }]),
+      expect(group.calls("read.mark").at(-1)).toEqual({ type: "read.mark", seq: 9 }),
     );
   });
 
@@ -250,6 +254,8 @@ describe("LanGroupView", () => {
     expect(member.calls("profile.set")).toEqual([
       { type: "profile.set", name: "李思思", jobTitle: "测试" },
     ]);
+    // Saved as trimmed, the field follows the group again instead of holding the spaces.
+    await expect.element(name).toHaveValue("李思思");
     await expect.element(screen.getByText("测试", { exact: true })).toBeVisible();
     await expect.element(save).toBeDisabled();
 

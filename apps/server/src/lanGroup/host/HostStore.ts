@@ -609,9 +609,16 @@ const make = Effect.gen(function* () {
         const groups = [...movedReads];
         movedReads.clear();
         for (const [groupId, memberIds] of groups) {
+          // Unsent positions go back in line and try again a while later.
           yield* publishReads(LanGroupId.make(groupId), [...memberIds]).pipe(
             Effect.catchCause((cause) =>
-              Effect.logWarning("LAN group read positions could not be sent", cause),
+              Effect.logWarning("LAN group read positions could not be sent", cause).pipe(
+                Effect.andThen(
+                  Effect.forEach(memberIds, (memberId) =>
+                    readMoved(LanGroupId.make(groupId), LanGroupMemberId.make(memberId)),
+                  ),
+                ),
+              ),
             ),
           );
         }

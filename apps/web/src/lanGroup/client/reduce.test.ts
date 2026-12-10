@@ -91,6 +91,24 @@ describe("applyLanGroupStreamItem", () => {
       [other, 2],
     ]);
     expect(view.snapshot?.lastSeq).toBe(2);
+    // A late event never moves a position back.
+    view = applyLanGroupStreamItem(
+      applyLanGroupStreamItem(view, {
+        type: "event",
+        envelope: {
+          seq: 3,
+          event: { type: "reads.updated", reads: [{ memberId: other, readSeq: 42 }] },
+        },
+      }),
+      {
+        type: "event",
+        envelope: {
+          seq: 4,
+          event: { type: "reads.updated", reads: [{ memberId: other, readSeq: 32 }] },
+        },
+      },
+    );
+    expect(view.snapshot?.members.find((member) => member.id === other)?.readSeq).toBe(42);
   });
 
   it("marks the view removed and keeps the connection state", () => {

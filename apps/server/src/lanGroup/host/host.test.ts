@@ -72,6 +72,7 @@ import {
   READS_BROADCAST_DELAY,
 } from "./HostStore.ts";
 import { layerBus, layerHost } from "./layer.ts";
+import { applyEvent as applyLinkEvent } from "./MemberLinks.ts";
 import { isLanAddress } from "./network.ts";
 import { ensureLanGroupHostSchema } from "./schema.ts";
 import {
@@ -1076,6 +1077,96 @@ it.effect("moved read positions go out together, in one event a short while late
     ),
   ),
 );
+
+it.effect("read positions a failed broadcast did not send go out on the next try", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const store = yield* LanGroupHostStore;
+      const sql = yield* SqlClient.SqlClient;
+      const hub = yield* PubSub.subscribe(store.hub);
+      const nextReads = Effect.gen(function* () {
+        while (true) {
+          const { event } = yield* PubSub.take(hub);
+          if (event.type === "reads.updated") return event.reads;
+        }
+      });
+      const { groupId, ownerMemberId } = yield* store.createGroup({
+        name: "Export team",
+        ownerName: "Zhang San",
+      });
+      const code = yield* store.inviteCode(groupId);
+      const lisi = (yield* store.joinByInvite(code, {
+        name: "Li Si",
+        client: "desktop",
+        offersAi: false,
+      }))!.memberId;
+      yield* TestClock.adjust(READS_BROADCAST_DELAY);
+      yield* nextReads;
+
+      // The store refuses read broadcasts for a while.
+      yield* sql`
+        CREATE TRIGGER refuse_reads BEFORE INSERT ON lan_group_events
+        WHEN NEW.event_json LIKE '%"reads.updated"%'
+        BEGIN SELECT RAISE(ABORT, 'store down'); END
+      `;
+      const message = yield* store.bus.postMessage(groupId, {
+        author: { type: "member", memberId: ownerMemberId },
+        text: "hello",
+      });
+      yield* store.markRead(groupId, lisi, message.seq);
+      yield* TestClock.adjust(READS_BROADCAST_DELAY);
+      yield* sql`DROP TRIGGER refuse_reads`;
+      yield* TestClock.adjust(READS_BROADCAST_DELAY);
+      expect(yield* nextReads).toEqual([{ memberId: lisi, readSeq: message.seq }]);
+    }),
+  ).pipe(
+    Effect.provide(
+      HostStoreLayer.pipe(
+        Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, PlatformCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it("a member's machine never moves a read position back on a late event", () => {
+  const member = (id: string, readSeq: number) => ({
+    id: LanGroupMemberId.make(id),
+    name: id,
+    role: "member" as const,
+    client: "desktop" as const,
+    online: true,
+    joinedAt: "2026-12-04T00:00:00.000Z",
+    readSeq,
+    ai: null,
+  });
+  const snapshot = {
+    group: {
+      id: LanGroupId.make("g"),
+      name: "group",
+      ownerMemberId: LanGroupMemberId.make("owner"),
+      createdAt: "2026-12-04T00:00:00.000Z",
+      groupAi: { projectLabel: null, directCommanders: [] },
+    },
+    me: LanGroupMemberId.make("owner"),
+    members: [member("lisi", 42)],
+    messages: [],
+    tasks: [],
+    drafts: [],
+    lastSeq: 50,
+    readSeq: 0,
+    inviteUrl: null,
+  };
+  const next = applyLinkEvent(snapshot, {
+    seq: 51,
+    event: {
+      type: "reads.updated",
+      reads: [{ memberId: LanGroupMemberId.make("lisi"), readSeq: 32 }],
+    },
+  });
+  expect(next.members[0]?.readSeq).toBe(42);
+  expect(next.lastSeq).toBe(51);
+});
 
 it.effect("a stored real name becomes the member's one name, once", () =>
   Effect.gen(function* () {

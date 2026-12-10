@@ -233,7 +233,7 @@ const upsertBy = <T extends { readonly id: string }>(items: ReadonlyArray<T>, ne
 };
 
 /** The snapshot with one more event applied, as the web reducer does. */
-const applyEvent = (
+export const applyEvent = (
   snapshot: LanGroupSnapshot,
   envelope: LanGroupEventEnvelope,
 ): LanGroupSnapshot => {
@@ -262,9 +262,12 @@ const applyEvent = (
       const moved = new Map(event.reads.map((read) => [read.memberId, read.readSeq]));
       return {
         ...next,
+        // Read positions only go forward; a late event never moves one back.
         members: next.members.map((member) => {
           const readSeq = moved.get(member.id);
-          return readSeq === undefined ? member : { ...member, readSeq };
+          return readSeq === undefined || readSeq <= (member.readSeq ?? 0)
+            ? member
+            : { ...member, readSeq };
         }),
       };
     }
