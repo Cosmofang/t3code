@@ -13144,6 +13144,7 @@
   "abbe482a1831a831": "Alertes",
   "d59be4b64f8679fd": "Quitter {group} ? Il vous faudra un nouveau lien d’invitation pour revenir.",
   "a6f6bfcf164ca49c": "Nouveau lien",
+  "7645882d7e5604cf": "Save",
   "a3f330b0017671ea": "Retirer",
   "76a1722fcac6c6e5": "Personne d’autre n’a encore rejoint.",
   "a59fc4cbfa39d500": "Personne avec une IA n’a encore rejoint le groupe.",
@@ -14082,8 +14083,7 @@
   "5bae015bb41b15c0": "ID utilisateur",
   "96cec34051fa9674": "Ton ID dans ce groupe. Il ne change jamais, même si ton nom change, et les tâches lui sont attribuées.",
   "6288b3d1532f064b": "Copier",
-  "4caec01445787ff6": "Nom réel",
+  "ad724e02b7e67898": "Name",
   "1574f6f92542e85c": "Poste",
-  "d877c7f8875c1711": "Mon profil",
-  "d27a8741f1f51351": "Enregistrer"
+  "d877c7f8875c1711": "Mon profil"
 }

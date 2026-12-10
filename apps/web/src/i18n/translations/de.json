@@ -13148,6 +13148,7 @@
   "abbe482a1831a831": "Benachrichtigungen",
   "d59be4b64f8679fd": "{group} verlassen? Um zurückzukommen, brauchst du einen neuen Einladungslink.",
   "a6f6bfcf164ca49c": "Neuer Link",
+  "7645882d7e5604cf": "Save",
   "a3f330b0017671ea": "Entfernen",
   "76a1722fcac6c6e5": "Noch niemand sonst ist beigetreten.",
   "a59fc4cbfa39d500": "Noch ist niemand mit einer KI beigetreten.",
@@ -14084,8 +14085,7 @@
   "5bae015bb41b15c0": "Benutzer-ID",
   "96cec34051fa9674": "Deine ID in dieser Gruppe. Sie ändert sich nie, auch wenn sich dein Name ändert, und Aufgaben werden ihr zugewiesen.",
   "6288b3d1532f064b": "Kopieren",
-  "4caec01445787ff6": "Echter Name",
+  "ad724e02b7e67898": "Name",
   "1574f6f92542e85c": "Position",
-  "d877c7f8875c1711": "Mein Profil",
-  "d27a8741f1f51351": "Speichern"
+  "d877c7f8875c1711": "Mein Profil"
 }

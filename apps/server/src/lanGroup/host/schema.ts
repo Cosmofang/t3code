@@ -42,11 +42,21 @@ export const ensureLanGroupHostSchema = Effect.gen(function* () {
       PRIMARY KEY (group_id, member_id)
     )
   `;
-  // Added after the first release: the member's real name and job title.
   const memberColumns = yield* sql<{ readonly name: string }>`PRAGMA table_info(lan_group_members)`;
-  if (!memberColumns.some((column) => column.name === "real_name")) {
-    yield* sql`ALTER TABLE lan_group_members ADD COLUMN real_name TEXT`;
+  // A member once had a real name beside the name it joined with; now one name, the real one
+  // when it was given.
+  if (memberColumns.some((column) => column.name === "real_name")) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          UPDATE lan_group_members SET name = TRIM(real_name)
+          WHERE real_name IS NOT NULL AND TRIM(real_name) <> ''
+        `;
+        yield* sql`ALTER TABLE lan_group_members DROP COLUMN real_name`;
+      }),
+    );
   }
+  // Added after the first release: the member's job title.
   if (!memberColumns.some((column) => column.name === "job_title")) {
     yield* sql`ALTER TABLE lan_group_members ADD COLUMN job_title TEXT`;
   }

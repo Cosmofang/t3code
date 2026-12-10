@@ -67,6 +67,7 @@ import { LanGroupPort, LanGroupPortOptions } from "./GroupPort.ts";
 import { EVENT_LOG_KEEP, LanGroupHostStore } from "./HostStore.ts";
 import { layerBus, layerHost } from "./layer.ts";
 import { isLanAddress } from "./network.ts";
+import { ensureLanGroupHostSchema } from "./schema.ts";
 import {
   certificateFingerprint,
   certificateIpAddresses,
@@ -852,52 +853,136 @@ it.live("a repeated request id answers with the first result and runs once", () 
   ),
 );
 
-it.live("a member sets and clears its own real name and job title, and everyone sees them", () =>
+it.live("a member renames itself and sets its job title, and everyone sees it at once", () =>
   withNodes(({ host, member, groupId, invite, origin }) =>
     Effect.gen(function* () {
       yield* joinMember(member, invite);
       const memberId = LanGroupMemberId.make((yield* memberCredential(member, groupId)).member_id);
       const hostItems = yield* collect(host.client.subscribe({ groupId }));
+      const memberItems = yield* collect(member.client.subscribe({ groupId }));
+      yield* waitFor(
+        memberItems,
+        "member connected",
+        (item) => item.type === "connection" && item.state === "connected",
+      );
+      // A browser member follows the group's events on the group port itself.
+      const browserJoin = yield* raw(`${origin}${LAN_GROUP_HOST_PREFIX}/join`, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: toJson({
+          inviteCode: parseLanGroupInviteUrl(invite)!.code,
+          name: "Xiao Wang",
+          client: "browser",
+          offersAi: false,
+        }),
+      });
+      const cookie = (browserJoin.headers["set-cookie"]?.[0] ?? "").split(";", 1)[0]!;
+      const browserFrames = yield* openEvents(
+        `${origin.replace("https:", "wss:")}${LAN_GROUP_HOST_PREFIX}/events?after=0`,
+        { cookie, origin },
+      );
       const profileOf = (id: LanGroupMemberId) =>
         host.bus.listMembers(groupId).pipe(
           Effect.map((members) => {
             const found = members.find((m) => m.id === id);
-            return { realName: found?.realName, jobTitle: found?.jobTitle };
+            return { name: found?.name, jobTitle: found?.jobTitle };
           }),
         );
+      const renamed = (item: LanGroupStreamItem) =>
+        item.type === "event" &&
+        item.envelope.event.type === "member.upserted" &&
+        item.envelope.event.member.name === "李思思";
 
-      yield* send(member, groupId, { type: "profile.set", realName: "李四", jobTitle: "测试" });
-      const seen = yield* waitFor(
-        hostItems,
-        "the member's profile",
-        (item) =>
-          item.type === "event" &&
-          item.envelope.event.type === "member.upserted" &&
-          item.envelope.event.member.jobTitle === "测试",
-      );
+      yield* send(member, groupId, { type: "profile.set", name: " 李思思 ", jobTitle: "测试" });
+      const seen = yield* waitFor(hostItems, "the rename on the host", renamed);
       assert(seen.type === "event" && seen.envelope.event.type === "member.upserted");
-      expect(seen.envelope.event.member).toMatchObject({ id: memberId, realName: "李四" });
-      expect(yield* profileOf(memberId)).toEqual({ realName: "李四", jobTitle: "测试" });
+      expect(seen.envelope.event.member).toMatchObject({ id: memberId, jobTitle: "测试" });
+      yield* waitFor(memberItems, "the rename on the member's machine", renamed);
+      yield* waitFor(browserFrames, "the rename in the browser", (frame) => {
+        const envelope = fromJson(frame.data ?? "null") as {
+          event?: { type?: string; member?: { id?: string; name?: string } };
+        } | null;
+        return (
+          envelope?.event?.type === "member.upserted" &&
+          envelope.event.member?.id === memberId &&
+          envelope.event.member.name === "李思思"
+        );
+      });
+      expect(yield* profileOf(memberId)).toEqual({ name: "李思思", jobTitle: "测试" });
+      // The member's machine keeps its own name with the link, under the same member id.
+      expect(
+        yield* member.sql<{ name: string; member_id: string }>`
+          SELECT name, member_id FROM lan_group_links WHERE group_id = ${groupId}
+        `,
+      ).toEqual([{ name: "李思思", member_id: memberId }]);
 
       // The host checks the fields itself, whatever a client sends.
       const { credential } = yield* memberCredential(member, groupId);
-      const tooLong = yield* raw(`${origin}${LAN_GROUP_HOST_PREFIX}/command`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${credential}` },
-        body: toJson({
-          requestId: "too-long",
-          command: { type: "profile.set", realName: "x".repeat(41), jobTitle: null },
-        }),
-      });
-      expect(tooLong.status).toBe(400);
-      expect(yield* profileOf(memberId)).toEqual({ realName: "李四", jobTitle: "测试" });
+      for (const [requestId, name] of [
+        ["too-long", "x".repeat(41)],
+        ["blank", "   "],
+      ] as const) {
+        const refused = yield* raw(`${origin}${LAN_GROUP_HOST_PREFIX}/command`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${credential}` },
+          body: toJson({ requestId, command: { type: "profile.set", name, jobTitle: null } }),
+        });
+        expect(refused.status).toBe(400);
+      }
+      expect(yield* profileOf(memberId)).toEqual({ name: "李思思", jobTitle: "测试" });
 
-      yield* send(member, groupId, { type: "profile.set", realName: "李四", jobTitle: null });
-      expect(yield* profileOf(memberId)).toEqual({ realName: "李四", jobTitle: undefined });
+      yield* send(member, groupId, { type: "profile.set", name: "李思思", jobTitle: null });
+      expect(yield* profileOf(memberId)).toEqual({ name: "李思思", jobTitle: undefined });
       const owner = yield* host.bus.ownerMemberId(groupId);
-      expect(yield* profileOf(owner)).toEqual({ realName: undefined, jobTitle: undefined });
+      expect(yield* profileOf(owner)).toEqual({ name: "Zhang San", jobTitle: undefined });
     }),
   ),
+);
+
+it.effect("a stored real name becomes the member's one name, once", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // The members table as it was while members had a real name beside their name.
+    yield* sql`
+      CREATE TABLE lan_group_members (
+        group_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL,
+        client TEXT NOT NULL,
+        credential_version INTEGER NOT NULL DEFAULT 1,
+        ai_offered INTEGER NOT NULL DEFAULT 0,
+        ai_status TEXT NOT NULL DEFAULT 'idle',
+        read_seq INTEGER NOT NULL DEFAULT 0,
+        joined_at TEXT NOT NULL,
+        removed_at TEXT,
+        real_name TEXT,
+        job_title TEXT,
+        PRIMARY KEY (group_id, member_id)
+      )
+    `;
+    yield* sql`
+      INSERT INTO lan_group_members (group_id, member_id, name, role, client, joined_at, real_name)
+      VALUES
+        ('g', 'named', 'lisi', 'member', 'desktop', '2026-12-01T00:00:00.000Z', '李四'),
+        ('g', 'blank', 'xiaowang', 'member', 'browser', '2026-12-01T00:00:00.000Z', '  '),
+        ('g', 'unset', 'zhangsan', 'owner', 'desktop', '2026-12-01T00:00:00.000Z', NULL)
+    `;
+    yield* ensureLanGroupHostSchema;
+    yield* ensureLanGroupHostSchema;
+    expect(
+      yield* sql<{ member_id: string; name: string }>`
+        SELECT member_id, name FROM lan_group_members ORDER BY member_id
+      `,
+    ).toEqual([
+      { member_id: "blank", name: "xiaowang" },
+      { member_id: "named", name: "李四" },
+      { member_id: "unset", name: "zhangsan" },
+    ]);
+    const columns = yield* sql<{ name: string }>`PRAGMA table_info(lan_group_members)`;
+    expect(columns.map((column) => column.name)).not.toContain("real_name");
+    expect(columns.map((column) => column.name)).toContain("job_title");
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
 it.live("a renewed invite stops the old link, and a link works for several people", () =>

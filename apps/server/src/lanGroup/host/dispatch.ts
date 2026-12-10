@@ -420,7 +420,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
         return { result: {} };
       }
       case "profile.set":
-        yield* store.setProfile(groupId, memberId, command.realName, command.jobTitle);
+        yield* store.setProfile(groupId, memberId, command.name, command.jobTitle);
         return { result: {} };
       case "ai.presence":
         yield* store.setAiPresence(groupId, memberId, command.offered, command.status);

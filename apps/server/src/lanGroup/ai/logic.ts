@@ -415,7 +415,7 @@ export function chatPrompt(input: {
     "Members:",
     ...members.map(
       (member) =>
-        `- ${member.name} (id: ${member.id}${member.realName === undefined ? "" : `, real name ${member.realName}`}${member.jobTitle === undefined ? "" : `, job title ${member.jobTitle}`}${member.role === "owner" ? ", owner" : ""}${member.ai === null ? "" : ", has their own AI"})`,
+        `- ${member.name} (id: ${member.id}${member.jobTitle === undefined ? "" : `, job title ${member.jobTitle}`}${member.role === "owner" ? ", owner" : ""}${member.ai === null ? "" : ", has their own AI"})`,
     ),
     "",
     "Answer with one JSON object and nothing else:",

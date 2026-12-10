@@ -218,31 +218,42 @@ describe("LanGroupView", () => {
     expect(memberScreen.getByRole("button", { name: /^Remove / }).elements()).toHaveLength(0);
   });
 
-  it("lets a member set and clear their real name and job title, shown under their name", async () => {
+  it("lets a member rename themselves, and the new name shows everywhere at once", async () => {
     using member = fakeGroup("lisi");
     await using screen = await render(<Group />);
     await screen.getByRole("tab", { name: "Settings & invite" }).click();
     await expect.element(screen.getByText(LISI)).toBeVisible();
     const save = screen.getByRole("button", { name: "Save" });
+    const name = screen.getByRole("textbox", { name: "Name" });
+    await expect.element(name).toHaveValue("李四");
+    await expect.element(save).toBeDisabled();
+    await name.fill("   ");
     await expect.element(save).toBeDisabled();
 
-    await screen.getByRole("textbox", { name: "Real name" }).fill("  李思思 ");
+    await name.fill("  李思思 ");
     await screen.getByRole("textbox", { name: "Job title" }).fill("测试");
     await save.click();
     expect(member.calls("profile.set")).toEqual([
-      { type: "profile.set", realName: "李思思", jobTitle: "测试" },
+      { type: "profile.set", name: "李思思", jobTitle: "测试" },
     ]);
-    await expect.element(screen.getByText("李思思 · 测试")).toBeVisible();
+    await expect.element(screen.getByText("测试", { exact: true })).toBeVisible();
     await expect.element(save).toBeDisabled();
 
-    await screen.getByRole("textbox", { name: "Job title" }).fill("");
-    await save.click();
-    expect(member.calls("profile.set").at(-1)).toEqual({
-      type: "profile.set",
-      realName: "李思思",
-      jobTitle: null,
-    });
-    await expect.element(screen.getByText("李思思", { exact: true })).toBeVisible();
+    await screen.getByRole("tab", { name: "Chat" }).click();
+    await expect.element(screen.getByText("李思思 · Member")).toBeInTheDocument();
+    // The member list beside the chat only shows on wide windows, so read it from the page.
+    const panel = screen.container.querySelector('aside[aria-label="Members"]');
+    const panelNames = [...(panel?.querySelectorAll("li .truncate") ?? [])].map(
+      (node) => node.textContent,
+    );
+    expect(panelNames).toContain("李思思");
+    expect(panelNames).toContain("李思思's AI");
+    expect(panelNames).not.toContain("李四");
+    await expect
+      .element(screen.getByRole("button", { name: "Reply to 李思思" }).first())
+      .toBeInTheDocument();
+    await userEvent.type(textbox(), "@李思");
+    await expect.element(page.getByRole("option", { name: "李思思's AI" })).toBeVisible();
   });
 });
 

@@ -753,12 +753,12 @@ export function createFakeLanGroupClient(
       case "profile.set": {
         const mine = state.members.find((member) => member.id === me);
         if (mine === undefined) return {};
-        const { realName: _realName, jobTitle: _jobTitle, ...rest } = mine;
+        const { jobTitle: _jobTitle, ...rest } = mine;
         emit({
           type: "member.upserted",
           member: {
             ...rest,
-            ...(command.realName === null ? {} : { realName: command.realName }),
+            name: command.name,
             ...(command.jobTitle === null ? {} : { jobTitle: command.jobTitle }),
           },
         });

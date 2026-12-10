@@ -13144,6 +13144,7 @@
   "abbe482a1831a831": "Avisos",
   "d59be4b64f8679fd": "Sair de {group}? Você vai precisar de um novo link de convite para voltar.",
   "a6f6bfcf164ca49c": "Novo link",
+  "7645882d7e5604cf": "Save",
   "a3f330b0017671ea": "Remover",
   "76a1722fcac6c6e5": "Ninguém mais entrou ainda.",
   "a59fc4cbfa39d500": "Ainda ninguém com IA entrou.",
@@ -14082,8 +14083,7 @@
   "5bae015bb41b15c0": "ID de usuário",
   "96cec34051fa9674": "Seu ID neste grupo. Ele nunca muda, mesmo quando seu nome muda, e as tarefas são atribuídas a ele.",
   "6288b3d1532f064b": "Copiar",
-  "4caec01445787ff6": "Nome real",
+  "ad724e02b7e67898": "Name",
   "1574f6f92542e85c": "Cargo",
-  "d877c7f8875c1711": "Meu perfil",
-  "d27a8741f1f51351": "Salvar"
+  "d877c7f8875c1711": "Meu perfil"
 }

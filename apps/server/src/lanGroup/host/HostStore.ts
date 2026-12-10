@@ -112,7 +112,6 @@ interface MemberRow {
   readonly read_seq: number;
   readonly joined_at: string;
   readonly removed_at: string | null;
-  readonly real_name: string | null;
   readonly job_title: string | null;
 }
 
@@ -266,7 +265,7 @@ export class LanGroupHostStore extends Context.Service<
     readonly setProfile: (
       groupId: LanGroupId,
       memberId: LanGroupMemberId,
-      realName: string | null,
+      name: string,
       jobTitle: string | null,
     ) => Effect.Effect<void, LanGroupError>;
     readonly setAiPresence: (
@@ -385,7 +384,6 @@ const make = Effect.gen(function* () {
       client: row.client === "browser" ? "browser" : "desktop",
       online,
       joinedAt: row.joined_at,
-      ...(row.real_name === null ? {} : { realName: row.real_name }),
       ...(row.job_title === null ? {} : { jobTitle: row.job_title }),
       ai:
         row.client === "desktop" && row.ai_offered === 1
@@ -965,9 +963,9 @@ const make = Effect.gen(function* () {
       },
     ),
     setProfile: Effect.fn("LanGroupHostStore.setProfile")(
-      function* (groupId, memberId, realName, jobTitle) {
+      function* (groupId, memberId, name, jobTitle) {
         yield* sql`
-          UPDATE lan_group_members SET real_name = ${realName}, job_title = ${jobTitle}
+          UPDATE lan_group_members SET name = ${name}, job_title = ${jobTitle}
           WHERE group_id = ${groupId} AND member_id = ${memberId}
         `.pipe(storeFailure("save the profile"));
         yield* publishMember(groupId, memberId);

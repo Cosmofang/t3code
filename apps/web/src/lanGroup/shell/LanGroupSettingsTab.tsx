@@ -1,4 +1,5 @@
 import {
+  LAN_GROUP_MEMBER_NAME_MAX_LENGTH,
   LAN_GROUP_MEMBER_PROFILE_FIELD_MAX_LENGTH,
   type LanGroupCommand,
   type LanGroupId,
@@ -256,27 +257,26 @@ function InviteRows({ groupId, snapshot }: { groupId: LanGroupId; snapshot: LanG
   );
 }
 
-/** My real name and job title in this group, and the user ID that tells me apart from others. */
+/** My name and job title in this group, and the user ID that tells me apart from others. */
 function MyProfileRows({ groupId, me }: { groupId: LanGroupId; me: LanGroupMember }) {
   const gt = useGT();
   // null: not edited, so the field follows what the host last sent. A draft the host now has
   // goes back to null without waiting on the save, so the fields never jump back.
-  const [realNameDraft, setRealName] = useState<string | null>(null);
+  const [nameDraft, setName] = useState<string | null>(null);
   const [jobTitleDraft, setJobTitle] = useState<string | null>(null);
-  if (realNameDraft !== null && realNameDraft === (me.realName ?? "")) setRealName(null);
+  if (nameDraft !== null && nameDraft === me.name) setName(null);
   if (jobTitleDraft !== null && jobTitleDraft === (me.jobTitle ?? "")) setJobTitle(null);
-  const realName = realNameDraft ?? me.realName ?? "";
+  const name = nameDraft ?? me.name;
   const jobTitle = jobTitleDraft ?? me.jobTitle ?? "";
   const [saving, setSaving] = useState(false);
   const { copyToClipboard, isCopied } = useCopyToClipboard();
-  const changed =
-    realName.trim() !== (me.realName ?? "") || jobTitle.trim() !== (me.jobTitle ?? "");
+  const changed = name.trim() !== me.name || jobTitle.trim() !== (me.jobTitle ?? "");
   const save = async () => {
     setSaving(true);
     try {
       await sendLanGroupCommand(groupId, {
         type: "profile.set",
-        realName: realName.trim() || null,
+        name: name.trim(),
         jobTitle: jobTitle.trim() || null,
       });
     } catch (error) {
@@ -310,13 +310,13 @@ function MyProfileRows({ groupId, me }: { groupId: LanGroupId; me: LanGroupMembe
         }}
       >
         <Input
-          aria-label={gt("Real name")}
-          placeholder={gt("Real name")}
+          aria-label={gt("Name", { $context: "the name a member is shown by in a LAN group" })}
+          placeholder={gt("Name", { $context: "the name a member is shown by in a LAN group" })}
           className="min-w-0 flex-1"
-          maxLength={LAN_GROUP_MEMBER_PROFILE_FIELD_MAX_LENGTH}
+          maxLength={LAN_GROUP_MEMBER_NAME_MAX_LENGTH}
           disabled={saving}
-          value={realName}
-          onChange={(event) => setRealName(event.currentTarget.value)}
+          value={name}
+          onChange={(event) => setName(event.currentTarget.value)}
         />
         <Input
           aria-label={gt("Job title")}
@@ -327,8 +327,8 @@ function MyProfileRows({ groupId, me }: { groupId: LanGroupId; me: LanGroupMembe
           value={jobTitle}
           onChange={(event) => setJobTitle(event.currentTarget.value)}
         />
-        <Button type="submit" size="sm" disabled={!changed || saving}>
-          <T context="button, saves the member's real name and job title">Save</T>
+        <Button type="submit" size="sm" disabled={!changed || name.trim() === "" || saving}>
+          <T context="button, saves the member's name and job title">Save</T>
         </Button>
       </form>
     </>

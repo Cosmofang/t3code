@@ -5,7 +5,7 @@
 ## 1. 范围
 
 - 群放在群主自己的 T3 Code 上；侧边栏单独一栏“局域网协作”；群页面顶部切换 聊天 / 群看板 / 设置与邀请。
-- 群聊：回复、@人；被 @ 的人有未读数、@ 标记、消息高亮、系统通知。成员列表：人 在线/离线，AI 空闲/干活中/离线。每人可在“设置与邀请”里填自己的真实姓名和职位（都可留空），显示在名字下面，也写进群 AI 拆任务时看到的成员名单；成员的用户 ID 由群主随机生成、改名不变，任务和权限都按它认人。
+- 群聊：回复、@人；被 @ 的人有未读数、@ 标记、消息高亮、系统通知。成员列表：人 在线/离线，AI 空闲/干活中/离线。每人只有一个名字（入群时填，之后可在“设置与邀请”里改，改了所有人立刻看到），另可填职位（可留空，显示在名字下面）；两者都写进群 AI 拆任务时看到的成员名单。成员的用户 ID 由群主随机生成、改名不变，任务和权限都按它认人。
 - 两种 AI：群 AI（群主电脑、群主账号）、某人的 AI（那人电脑、那人账号），同一套接单流程。AI 发的消息不叫醒别的 AI。
 - @群AI 拆任务 → 聊天里出任务草稿 → 群主确认后放上群看板。AI 干活在聊天里只有一张会更新的进度卡片：开工 → 开合并请求（带检查状态）→ 等验收。
 - 群看板沿用现有看板四列；卡片写交给谁、等哪个任务；验收是分给某个人的任务，在任务详情里“通过”或“退回并写原因”（原因交给干活的 AI）。
@@ -95,7 +95,7 @@
 
 浏览器请求用 `?group=<群号>` 指明是哪个群（Cookie 路径 `/lan-group/v1`，写请求和 WebSocket 的 Origin 必须是 `https://<Host>`）；出错返回 `{ code, message }`，凭证无效或已被移出返回 401 `unauthorized`。
 
-**命令谁能发**（群主线在分发处检查，见 `host/dispatch.ts` 的权限表）：`message.send`、`read.mark` 所有成员；`draft.*`、`group.update`、`invite.renew` 只有群主；`member.remove` 群主可移出别人，成员可以移出自己（即退群），`profile.set` 所有成员，只改自己的真实姓名和职位；群主不能退出自己托管的群；`task.complete` 只有该任务交给的人；`review.pass/return` 只有验收任务交给的人，交给 AI 的验收、或验收人已退群的，由它的发起人或群主代为处理（看板检查；带上 `expectedRound` 时只认那一轮）；`job.review` 只有运行该验收 AI 的成员；`ai.presence`、`job.decide`、`job.report` 只有运行该 AI 的成员（群 AI 即群主）；`attachment.upload` 传聊天文件所有成员可用（受第 14 节的限额约束），传截图只有其 AI 正有进行中任务的成员（群 AI 即群主），防止占满群主磁盘。第二轮新增命令的权限见第 14 节。
+**命令谁能发**（群主线在分发处检查，见 `host/dispatch.ts` 的权限表）：`message.send`、`read.mark` 所有成员；`draft.*`、`group.update`、`invite.renew` 只有群主；`member.remove` 群主可移出别人，成员可以移出自己（即退群），`profile.set` 所有成员，只改自己的名字和职位；群主不能退出自己托管的群；`task.complete` 只有该任务交给的人；`review.pass/return` 只有验收任务交给的人，交给 AI 的验收、或验收人已退群的，由它的发起人或群主代为处理（看板检查；带上 `expectedRound` 时只认那一轮）；`job.review` 只有运行该验收 AI 的成员；`ai.presence`、`job.decide`、`job.report` 只有运行该 AI 的成员（群 AI 即群主）；`attachment.upload` 传聊天文件所有成员可用（受第 14 节的限额约束），传截图只有其 AI 正有进行中任务的成员（群 AI 即群主），防止占满群主磁盘。第二轮新增命令的权限见第 14 节。
 
 **本机 RPC**（界面 ↔ 自己的 T3 服务端，`lanGroup.*`）：`list`（流）、`create`、`join`、`leave`、`subscribe`（流：快照 → 事件，另有 `connection` 状态）、`command`、`personalAi.subscribe`（流）、`personalAi.update`、`personalAi.decide`。
 

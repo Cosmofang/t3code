@@ -13152,6 +13152,7 @@
   "abbe482a1831a831": "Aviseringar",
   "d59be4b64f8679fd": "Lämna {group}? Du behöver en ny inbjudningslänk för att komma tillbaka.",
   "a6f6bfcf164ca49c": "Ny länk",
+  "7645882d7e5604cf": "Save",
   "a3f330b0017671ea": "Ta bort",
   "76a1722fcac6c6e5": "Ingen annan har gått med än.",
   "a59fc4cbfa39d500": "Ingen med en AI har gått med ännu.",
@@ -14089,8 +14090,7 @@
   "5bae015bb41b15c0": "Användar-ID",
   "96cec34051fa9674": "Ditt ID i den här gruppen. Det ändras aldrig, även om ditt namn gör det, och uppgifter tilldelas det.",
   "6288b3d1532f064b": "Kopiera",
-  "4caec01445787ff6": "Riktigt namn",
+  "ad724e02b7e67898": "Name",
   "1574f6f92542e85c": "Befattning",
-  "d877c7f8875c1711": "Min profil",
-  "d27a8741f1f51351": "Spara"
+  "d877c7f8875c1711": "Min profil"
 }

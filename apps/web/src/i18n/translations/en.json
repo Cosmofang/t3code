@@ -13154,6 +13154,7 @@
   "abbe482a1831a831": "Alerts",
   "d59be4b64f8679fd": "Leave {group}? You need a new invite link to come back.",
   "a6f6bfcf164ca49c": "New link",
+  "7645882d7e5604cf": "Save",
   "a3f330b0017671ea": "Remove",
   "76a1722fcac6c6e5": "No one else has joined yet.",
   "a59fc4cbfa39d500": "No one with an AI has joined yet.",
@@ -14091,8 +14092,7 @@
   "5bae015bb41b15c0": "User ID",
   "96cec34051fa9674": "Your ID in this group. It never changes, even when your name does, and tasks are assigned to it.",
   "6288b3d1532f064b": "Copy",
-  "4caec01445787ff6": "Real name",
+  "ad724e02b7e67898": "Name",
   "1574f6f92542e85c": "Job title",
-  "d877c7f8875c1711": "My profile",
-  "d27a8741f1f51351": "Save"
+  "d877c7f8875c1711": "My profile"
 }
