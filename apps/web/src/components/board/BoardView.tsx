@@ -66,6 +66,7 @@ import {
 import { BoardCalendar } from "./BoardCalendar";
 import { BoardCardDetail } from "./BoardCardDetail";
 import { BoardCardItem, ProjectDot } from "./BoardCardItem";
+import { BoardColumnHeader, FilterChip } from "./boardMarks";
 import { BoardDecisionsView } from "./BoardDecisionsView";
 import { BoardDocsDialog, BriefTimeDialog } from "./BoardDocsControls";
 import { BoardModulesDialog } from "./BoardModulesDialog";
@@ -82,7 +83,7 @@ import {
   sameCardKey,
   useBoardUiStore,
 } from "./boardUiStore";
-import { BOARD_COLUMN_DOT, useBoardColumnLabels } from "./useBoardColumnLabels";
+import { useBoardColumnLabels } from "./useBoardColumnLabels";
 
 const projectKey = (environmentId: string, projectId: string) => `${environmentId}:${projectId}`;
 
@@ -689,20 +690,21 @@ export function BoardView({
   };
 
   const columnHeader = (column: BoardColumn) => (
-    <div className="flex min-w-0 items-center gap-1.5 px-0.5 text-xs font-medium whitespace-nowrap">
-      <span aria-hidden className={cn("size-2 shrink-0 rounded-full", BOARD_COLUMN_DOT[column])} />
-      {columnLabels[column]}
-      <span className="rounded-full bg-secondary px-1.5 text-2xs font-normal text-muted-foreground tabular-nums">
-        {column === "done" && !ui.showOlderDone
+    <BoardColumnHeader
+      column={column}
+      label={columnLabels[column]}
+      count={
+        column === "done" && !ui.showOlderDone
           ? recentDone.length
-          : (columns.get(column) ?? []).length}
-      </span>
+          : (columns.get(column) ?? []).length
+      }
+    >
       {column === "done" && !ui.showOlderDone ? (
         <span className="truncate text-2xs font-normal text-muted-foreground/70">
           {gt("last 7 days", { $context: "the done column shows only recent cards" })}
         </span>
       ) : null}
-    </div>
+    </BoardColumnHeader>
   );
 
   const olderDoneToggle =
@@ -977,29 +979,5 @@ export function BoardView({
         ) : null}
       </DragOverlay>
     </DndContext>
-  );
-}
-
-function FilterChip({
-  active,
-  onClick,
-  children,
-}: {
-  readonly active: boolean;
-  readonly onClick: () => void;
-  readonly children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={onClick}
-      className={cn(
-        "flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-border px-2.5 text-xs whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-        active && "bg-secondary text-foreground",
-      )}
-    >
-      {children}
-    </button>
   );
 }
