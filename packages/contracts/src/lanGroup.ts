@@ -480,6 +480,8 @@ export const LanGroupJob = Schema.Struct({
   review: Schema.optional(
     Schema.Array(
       Schema.Struct({
+        /** What `lan_group_review_verdict` names to send only this item back. */
+        taskId: Schema.optional(LanGroupTaskId),
         title: TrimmedNonEmptyString,
         details: Schema.String,
         acceptanceCriteria: Schema.Array(Schema.String),
@@ -488,6 +490,10 @@ export const LanGroupJob = Schema.Struct({
         summary: Schema.NullOr(Schema.String),
       }),
     ),
+  ),
+  /** Documents the task and what it sits under point to (its own and its ancestors'). */
+  docLinks: Schema.optional(
+    Schema.Array(Schema.Struct({ title: TrimmedNonEmptyString, url: TrimmedNonEmptyString })),
   ),
   /** A pushed branch of a task this one waited on, to start from; null starts from the default. */
   baseBranch: Schema.NullOr(Schema.String),
@@ -738,6 +744,12 @@ const LanGroupAttachmentIds = Schema.Array(LanGroupAttachmentId).check(
   Schema.isMaxLength(LAN_GROUP_MESSAGE_ATTACHMENTS_MAX),
 );
 
+/** One item a review sends back, with why. */
+export const LanGroupReviewReturn = Schema.Struct({
+  taskId: LanGroupTaskId,
+  reason: TrimmedNonEmptyString.check(Schema.isMaxLength(LAN_GROUP_RETURN_REASON_MAX_LENGTH)),
+});
+
 /** What a doc link hangs on. */
 export const LanGroupDocLinkTarget = Schema.Union([
   Schema.Struct({ type: Schema.Literal("requirement"), requirementId: LanGroupRequirementId }),
@@ -902,12 +914,7 @@ export const LanGroupCommand = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("requirement.review"),
     requirementId: LanGroupRequirementId,
-    returns: Schema.Array(
-      Schema.Struct({
-        taskId: LanGroupTaskId,
-        reason: TrimmedNonEmptyString.check(Schema.isMaxLength(LAN_GROUP_RETURN_REASON_MAX_LENGTH)),
-      }),
-    ),
+    returns: Schema.Array(LanGroupReviewReturn),
     /** The review round the verdict is about. */
     expectedRound: Schema.optional(NonNegativeInt),
   }),
@@ -989,6 +996,8 @@ export const LanGroupCommand = Schema.Union([
     jobId: LanGroupJobId,
     verdict: Schema.Literals(["pass", "return"]),
     reason: TrimmedString.check(Schema.isMaxLength(LAN_GROUP_RETURN_REASON_MAX_LENGTH)),
+    /** With `return`: only these items go back, each with its reason; the rest pass. */
+    returns: Schema.optional(Schema.Array(LanGroupReviewReturn)),
   }),
   /** The machine mirrors (or updates) a request its AI waits on into the group. */
   Schema.Struct({ type: Schema.Literal("job-request.upsert"), request: LanGroupJobRequest }),
@@ -1374,7 +1383,13 @@ export function lanGroupReviewOpen(unit: LanGroupReviewUnit, index: LanGroupBoar
     return false;
   }
   const tasks = lanGroupReviewUnitTasks(unit, index);
-  return tasks.every(isDelivered) && tasks.some((task) => task.column === "review");
+  const waiting = tasks.filter((task) => task.column === "review");
+  // Work delivered before what it waits on is done is not ready to pass yet.
+  return (
+    tasks.every(isDelivered) &&
+    waiting.length > 0 &&
+    waiting.every((task) => lanGroupTaskWaits(task, index).length === 0)
+  );
 }
 
 /**

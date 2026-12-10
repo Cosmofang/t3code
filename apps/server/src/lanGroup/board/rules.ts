@@ -295,7 +295,6 @@ export function waitsCircle(index: LanGroupBoardIndex): string | null {
     state.set(task.id, "open");
     path.push(task);
     for (const next of deliveryNeeds(task)) {
-      if (next.id === task.id) continue;
       const found = visit(next);
       if (found !== null) return found;
     }

@@ -33,6 +33,14 @@ const HISTORY_MAX_CHARS = 200_000;
 // Jobs from before round kinds were kept: every later round was a review sending it back.
 const roundKindOf = (job: LanGroupJob) => job.roundKind ?? (job.round === 0 ? "first" : "returned");
 
+/** The documents the task and what it sits under point to, as plain links. */
+function docLines(job: LanGroupJob): Array<string> {
+  const links = job.docLinks ?? [];
+  return links.length === 0
+    ? []
+    : ["", "Documents:", ...links.map((link) => `- ${link.title}: ${link.url}`)];
+}
+
 function taskLines(task: LanGroupJob["task"]): Array<string> {
   return [
     `Task: ${task.title}`,
@@ -76,11 +84,13 @@ function reviewPrompt(job: LanGroupJob, work: NonNullable<LanGroupJob["review"]>
       : `You are reviewing work for the LAN group "${job.groupName}". ${job.requestedBy.name} asked for the review.`,
     "",
     ...taskLines(job.task),
+    ...docLines(job),
     "",
     "The work it checks:",
     ...work.flatMap((item) => [
       "",
       `- ${item.title}`,
+      ...(item.taskId === undefined ? [] : [`  Task id: ${item.taskId}`]),
       ...(item.prUrl === null ? [] : [`  Pull request: ${item.prUrl}`]),
       ...(item.branch === null ? [] : [`  Branch: ${item.branch}`]),
       ...(item.summary === null ? [] : [`  What its author said they did: ${item.summary}`]),
@@ -94,7 +104,7 @@ function reviewPrompt(job: LanGroupJob, work: NonNullable<LanGroupJob["review"]>
     "",
     "First fetch the work's branch and look at its latest commit; the work may have changed since this worktree was made. Check the delivered work against each item it should meet: read the changes, and run the project's checks where that helps. Do not change, commit or push anything; you only review.",
     "",
-    "Then give your verdict with the `lan_group_review_verdict` tool: `pass` when the work meets every item, or `return` with a reason that says what is missing, which goes to whoever did the work. If there is nothing you can inspect, return it saying what you need. Then end your turn with a short summary of your verdict.",
+    "Then give your verdict with the `lan_group_review_verdict` tool: `pass` when the work meets every item, or `return` with a reason that says what is missing, which goes to whoever did the work. When only some items fall short, send just those back with `returns` (their task ids and reasons); the others pass. If there is nothing you can inspect, return it saying what you need. Then end your turn with a short summary of your verdict.",
   ].join("\n");
 }
 
@@ -105,6 +115,7 @@ export function jobPrompt(job: LanGroupJob): string {
     `You are taking a task from the LAN group "${job.groupName}". ${job.requestedBy.name} asked for it.`,
     "",
     ...taskLines(job.task),
+    ...docLines(job),
     ...roundLines(job),
     ...(job.baseBranch === null
       ? []

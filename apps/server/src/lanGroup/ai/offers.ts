@@ -1,6 +1,11 @@
 import {
   LanGroupAiRef,
   lanGroupBoardIndex,
+  type LanGroupBoardIndex,
+  type LanGroupDocLinkTarget,
+  lanGroupInheritedDocLinks,
+  LanGroupRequirementId,
+  lanGroupTaskWaits,
   LanGroupError,
   LanGroupJob,
   lanGroupJobId,
@@ -118,6 +123,7 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
   /** The work a review checks, as its AI or person delivered it. */
   const reviewedWork = (items: ReadonlyArray<LanGroupTask>) =>
     items.map((task) => ({
+      taskId: task.id,
       title: task.title,
       details: task.details,
       acceptanceCriteria: task.acceptanceCriteria,
@@ -131,13 +137,9 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
     groupId: LanGroupId,
     task: LanGroupTask,
     ai: LanGroupAiRefType,
-    view: {
-      readonly requirements: ReadonlyArray<LanGroupRequirement>;
-      readonly tasks: ReadonlyArray<LanGroupTask>;
-    },
+    index: LanGroupBoardIndex,
   ) {
     const group = yield* bus.getGroup(groupId);
-    const index = lanGroupBoardIndex(view);
     return {
       id: lanGroupJobId(task.id, task.round),
       groupId,
@@ -155,6 +157,7 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
       returnReason: task.returnReason,
       // The branch of the AI work it waited on.
       baseBranch: newestBranch(task.waitsOn.flatMap((id) => index.tasks.get(id) ?? [])),
+      docLinks: docLinksOf({ type: "task", taskId: task.id }, index),
       attachments: task.attachments ?? [],
       origin: task.origin ?? null,
       ...(task.origin == null
@@ -170,12 +173,28 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
     } as const;
   });
 
+  /** A task's or requirement's own doc links after its ancestors', as the AI reads them. */
+  const docLinksOf = (target: LanGroupDocLinkTarget, index: LanGroupBoardIndex) => {
+    const own =
+      target.type === "task"
+        ? (index.tasks.get(target.taskId)?.docLinks ?? [])
+        : (index.requirements.get(target.requirementId)?.docLinks ?? []);
+    return [...lanGroupInheritedDocLinks(target, index).map((entry) => entry.link), ...own].map(
+      (link) => ({ title: link.title, url: link.url }),
+    );
+  };
+
   /** A review round's job: an AI's review starts from the work it checks. */
   const reviewJob = Effect.fn("LanGroupJobs.reviewJob")(function* (
     groupId: LanGroupId,
     review: LanGroupReadyReview,
+    index: LanGroupBoardIndex,
   ) {
     const group = yield* bus.getGroup(groupId);
+    const subjectId = lanGroupReviewJobSubject(review.jobTaskId) ?? review.jobTaskId;
+    const target: LanGroupDocLinkTarget = index.tasks.has(subjectId)
+      ? { type: "task", taskId: LanGroupTaskId.make(subjectId) }
+      : { type: "requirement", requirementId: LanGroupRequirementId.make(subjectId) };
     return {
       id: lanGroupJobId(review.jobTaskId, review.round),
       groupId,
@@ -193,6 +212,7 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
       returnReason: null,
       review: reviewedWork(review.items),
       baseBranch: newestBranch(review.items),
+      docLinks: docLinksOf(target, index),
       attachments: [],
       origin: null,
       aiModel: null,
@@ -260,14 +280,7 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
    * The round a job's task id is on now: a task's round, or the review round of the task or
    * requirement a review job is about. Null once it is off the board.
    */
-  const liveRound = (
-    jobTaskId: string,
-    view: {
-      readonly requirements: ReadonlyArray<LanGroupRequirement>;
-      readonly tasks: ReadonlyArray<LanGroupTask>;
-    },
-  ) => {
-    const index = lanGroupBoardIndex(view);
+  const liveRound = (jobTaskId: string, index: LanGroupBoardIndex) => {
     const subjectId = lanGroupReviewJobSubject(jobTaskId);
     const task = index.tasks.get(subjectId ?? jobTaskId);
     if (task !== undefined) {
@@ -280,23 +293,38 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
       : requirement.reviewRound;
   };
 
+  /** Whether a job's round may still start: on the board, on that round, nothing it waits on. */
+  const stillOpen = (
+    jobTaskId: string,
+    round: number,
+    view: {
+      readonly requirements: ReadonlyArray<LanGroupRequirement>;
+      readonly tasks: ReadonlyArray<LanGroupTask>;
+    },
+  ) => {
+    const index = lanGroupBoardIndex(view);
+    if (liveRound(jobTaskId, index) !== round) return false;
+    const task = index.tasks.get(jobTaskId);
+    // A review job's round moves on whenever what it settles changes.
+    return task === undefined || lanGroupTaskWaits(task, index).length === 0;
+  };
+
   const offerReady = Effect.fn("LanGroupJobs.offerReady")(function* (groupId: LanGroupId) {
     yield* lock.withPermit(
       Effect.gen(function* () {
         // A returned task is back in to-do on its next round, so it is ready again.
         const ready = yield* board.readyAiTasks(groupId);
         const reviews = yield* board.readyAiReviews(groupId);
-        const view = yield* board.snapshot(groupId);
+        const index = lanGroupBoardIndex(yield* board.snapshot(groupId));
         const rows = yield* sql<OfferRow>`
           SELECT * FROM lan_group_job_offers WHERE group_id = ${groupId}
         `;
-        // An offer nobody took yet whose task went off the board, or whose review moved on (a
-        // new reviewer, a closed review), goes back; a review's next round is offered anew.
+        // An offer nobody took yet goes back once its task went off the board or moved to another
+        // round (it came to wait on something, say), or its review moved on (a new reviewer, a
+        // closed review, other work in it); the next round is offered anew when it is ready.
         for (const row of rows) {
           if (row.decision !== null) continue;
-          const round = liveRound(row.task_id, view);
-          const isReview = lanGroupReviewJobSubject(row.task_id) !== null;
-          if (round === null || (isReview && round !== row.round)) yield* withdraw(groupId, row);
+          if (liveRound(row.task_id, index) !== row.round) yield* withdraw(groupId, row);
         }
         const offered = new Set(rows.map((row) => row.job_id));
         for (const task of ready) {
@@ -304,7 +332,7 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
           const jobId = lanGroupJobId(task.id, task.round);
           if (ai === null || offered.has(jobId)) continue;
           offered.add(jobId);
-          yield* offer(groupId, yield* workJob(groupId, task, ai, view), {
+          yield* offer(groupId, yield* workJob(groupId, task, ai, index), {
             type: "task-progress",
             taskId: task.id,
           });
@@ -313,7 +341,7 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
           const jobId = lanGroupJobId(review.jobTaskId, review.round);
           if (offered.has(jobId)) continue;
           offered.add(jobId);
-          yield* offer(groupId, yield* reviewJob(groupId, review), null);
+          yield* offer(groupId, yield* reviewJob(groupId, review, index), null);
         }
       }),
     );
@@ -369,6 +397,10 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
           null);
     const previous = recorded?.round === row.round ? recorded : null;
     if (command.type === "job.decide") {
+      // An offer can be outrun by a change: say yes only to a round that may still start.
+      if (command.decision === "accept" && !stillOpen(jobTaskId, row.round, view)) {
+        return yield* new LanGroupError({ message: JOB_WITHDRAWN, code: "conflict" });
+      }
       yield* sql`
             UPDATE lan_group_job_offers SET decision = ${command.decision}, updated_at = ${at}
             WHERE job_id = ${row.job_id}
@@ -462,7 +494,7 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
       SELECT * FROM lan_group_job_offers
       WHERE group_id = ${groupId} AND (decision IS NULL OR decision = 'withdrawn')
     `;
-    const view = yield* board.snapshot(groupId);
+    const index = lanGroupBoardIndex(yield* board.snapshot(groupId));
     for (const row of rows) {
       const ai = yield* decodeAi(row);
       if (ai.type !== "member-ai" || ai.memberId !== memberId) continue;
@@ -476,7 +508,7 @@ export const makeOffers = Effect.fn("LanGroupJobs.makeOffers")(function* (execut
         continue;
       }
       // Only the round the task or review is on now; an older round was replaced by it.
-      if (liveRound(row.task_id, view) !== row.round) continue;
+      if (liveRound(row.task_id, index) !== row.round) continue;
       const job = yield* readJob(row.job).pipe(Effect.orDie);
       yield* bus.publish(groupId, { type: "job.offered", job }, { to: memberId });
     }

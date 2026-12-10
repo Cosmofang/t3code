@@ -114,6 +114,23 @@ const OWN_WRITES: ReadonlySet<LanGroupCommandType> = new Set<LanGroupCommandType
   "attachment.upload",
 ]);
 
+/**
+ * Commands that cannot make an AI task or review ready, or stop being ready, so no offer scan
+ * follows them. Tasks an @ or a work plan creates are offered by the AI line itself.
+ */
+const KEEPS_READINESS: ReadonlySet<LanGroupCommandType> = new Set<LanGroupCommandType>([
+  "read.mark",
+  "profile.set",
+  "ai.presence",
+  "attachment.upload",
+  "invite.renew",
+  "job-request.upsert",
+  "job-request.answer",
+]);
+export const changesReadiness = (command: LanGroupCommand) =>
+  !KEEPS_READINESS.has(command.type) &&
+  !(command.type === "message.send" && command.workPlan === undefined);
+
 /** Groups whose command lock this fiber holds: a command leading to another never waits on itself. */
 const HeldGroupLocks = Context.Reference<ReadonlySet<string>>(
   "t3/lanGroup/host/dispatch/HeldGroupLocks",
@@ -278,6 +295,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
   const execute = Effect.fn("LanGroupHost.execute")(function* (
     caller: MemberState,
     command: LanGroupCommand,
+    requestId: string,
   ): Effect.fn.Return<
     { readonly result: LanGroupCommandResult; readonly followUp?: Effect.Effect<void> },
     LanGroupError
@@ -340,7 +358,10 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
         }
         // Like a message: only the caller's own files waiting to be sent, then bound to the task.
         yield* store.stagedAttachments(groupId, memberId, attachmentIds);
-        const result = yield* board.handleCommand({ groupId, memberId, isOwner }, command);
+        const result = yield* board.handleCommand(
+          { groupId, memberId, isOwner, requestId },
+          command,
+        );
         const taskId = result.taskIds?.[0];
         if (taskId !== undefined) yield* store.bindAttachments(groupId, taskId, attachmentIds);
         return { result };
@@ -369,7 +390,9 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       case "docLink.remove":
       case "job.delegate":
       case "job.review":
-        return { result: yield* board.handleCommand({ groupId, memberId, isOwner }, command) };
+        return {
+          result: yield* board.handleCommand({ groupId, memberId, isOwner, requestId }, command),
+        };
       case "job-request.upsert":
       case "job-request.answer":
         return { result: yield* jobRequests.handleCommand({ groupId, memberId }, command) };
@@ -498,7 +521,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
           const saved = yield* store.findRequest(groupId, memberId, requestId);
           if (saved !== null) return { result: saved };
           yield* authorize(current, command);
-          const run = execute(current, command).pipe(
+          const run = execute(current, command, requestId).pipe(
             Effect.tap(({ result: done }) => store.saveRequest(groupId, memberId, requestId, done)),
           );
           return OWN_WRITES.has(command.type)
@@ -517,8 +540,10 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
         }),
       ),
     ).pipe(
-      // After every command something may have become ready for an AI.
-      Effect.ensuring(Effect.forkIn(offerReady(groupId), scope)),
+      // After a command that can change readiness, something may have become ready for an AI.
+      Effect.ensuring(
+        changesReadiness(command) ? Effect.forkIn(offerReady(groupId), scope) : Effect.void,
+      ),
     );
     // Outside the lock and any transaction, so what it starts can send commands of its own.
     if (followUp !== undefined) yield* Effect.forkIn(followUp, scope);

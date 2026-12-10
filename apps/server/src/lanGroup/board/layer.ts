@@ -363,42 +363,79 @@ interface BoardDecision {
 const reviewSubjectKey = (unit: LanGroupReviewUnit) =>
   unit.type === "none" ? null : lanGroupReviewUnitKey(unit);
 
+/** Each open review, with the exact tasks it settles: a round covers only that set. */
 const openReviews = (board: Board) => {
-  const open = new Map<string, LanGroupReviewUnit>();
+  const open = new Map<string, { readonly unit: LanGroupReviewUnit; readonly items: string }>();
   for (const task of board.tasks) {
     if (task.column !== "review" || lanGroupTaskArchived(task, board.index)) continue;
     const unit = lanGroupReviewUnit(task, board.index);
     const key = reviewSubjectKey(unit);
     if (key !== null && !open.has(key) && lanGroupReviewOpen(unit, board.index)) {
-      open.set(key, unit);
+      const items = lanGroupReviewUnitTasks(unit, board.index)
+        .map((entry) => entry.id)
+        .sort()
+        .join(",");
+      open.set(key, { unit, items });
     }
   }
   return open;
 };
 
+/** An AI task that could go before but now waits on something, on a round nobody took yet. */
+const newlyBlocked = (task: LanGroupTask, before: Board, after: Board) => {
+  const was = before.index.tasks.get(task.id);
+  return (
+    was !== undefined &&
+    was.round === task.round &&
+    isAiTask(task) &&
+    task.column === "todo" &&
+    !lanGroupTaskArchived(task, after.index) &&
+    !endedUndone(task) &&
+    task.progress?.accepted !== true &&
+    lanGroupTaskWaits(was, before.index).length === 0 &&
+    lanGroupTaskWaits(task, after.index).length > 0
+  );
+};
+
 /**
- * Applies a decision, then what follows from it: a delivered task nobody reviews any more is
- * done, and a review that closed (a verdict, or a change that took something back out of it)
- * starts its next round, so its next opening is a new job. Returns what differs from `before`.
+ * Applies a decision and what follows: delivered work never loses its reviewer (refused); an AI
+ * round that now waits on something moves to its next round, withdrawing its offer; a review that
+ * closed or whose tasks changed starts its next round, so a verdict on the old set is refused.
  */
-function settle(before: Board, decision: BoardDecision, now: string) {
+function settle(
+  before: Board,
+  decision: BoardDecision,
+  now: string,
+):
+  | { readonly tasks: Array<LanGroupTask>; readonly requirements: Array<LanGroupRequirement> }
+  | {
+      readonly problem: string;
+    } {
   const changedTasks = new Map<string, LanGroupTask>();
   const changedRequirements = new Map<string, LanGroupRequirement>();
   for (const task of decision.tasks ?? []) changedTasks.set(task.id, task);
   for (const entry of decision.requirements ?? []) changedRequirements.set(entry.id, entry);
   let after = withChanges(before, [...changedTasks.values()], [...changedRequirements.values()]);
-  const unreviewed = after.tasks.filter(
-    (task) => task.column === "review" && lanGroupReviewUnit(task, after.index).type === "none",
+  const unreviewed = after.tasks.find(
+    (task) =>
+      task.column === "review" &&
+      !lanGroupTaskArchived(task, after.index) &&
+      lanGroupReviewUnit(task, after.index).type === "none",
   );
-  for (const task of unreviewed) {
-    changedTasks.set(task.id, { ...task, column: "done", completedAt: now, updatedAt: now });
+  if (unreviewed !== undefined) {
+    return {
+      problem: `"${unreviewed.title}" waits for its review; this change would leave it without a reviewer.`,
+    };
   }
-  if (unreviewed.length > 0) {
+  const blocked = after.tasks.filter((task) => newlyBlocked(task, before, after));
+  for (const task of blocked)
+    changedTasks.set(task.id, nextRound(task, task.roundKind ?? "first", now));
+  if (blocked.length > 0) {
     after = withChanges(before, [...changedTasks.values()], [...changedRequirements.values()]);
   }
   const stillOpen = openReviews(after);
-  for (const [key, unit] of openReviews(before)) {
-    if (stillOpen.has(key)) continue;
+  for (const [key, { unit, items }] of openReviews(before)) {
+    if (stillOpen.get(key)?.items === items) continue;
     if (unit.type === "task") {
       const task = after.index.tasks.get(unit.taskId);
       if (task !== undefined) {
@@ -434,6 +471,14 @@ const make = Effect.gen(function* () {
       Effect.map((uuid) => `${prefix}:${uuid}`),
     );
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+  /**
+   * The id of what a member's command creates: from its request id when it has one, so a retry
+   * after the change committed but failed to go out finds the same row instead of adding one.
+   */
+  const createdId = (prefix: string, caller: LanGroupBoardCaller | null) =>
+    caller?.requestId === undefined
+      ? newId(prefix)
+      : Effect.succeed(`${prefix}:${caller.memberId}:${encodeURIComponent(caller.requestId)}`);
 
   // Storage faults reach callers as a plain LanGroupError; the cause goes to the log.
   const storage = <A, R>(effect: Effect.Effect<A, BoardFailure, R>) =>
@@ -588,6 +633,7 @@ const make = Effect.gen(function* () {
               const board = yield* readBoard(groupId);
               const decision = yield* decide(board, now);
               const changed = settle(board, decision, now);
+              if ("problem" in changed) return yield* boardError("conflict", changed.problem);
               const knownTasks = new Set<string>(board.tasks.map((task) => task.id));
               for (const requirement of changed.requirements) {
                 yield* upsertRequirement(requirement);
@@ -761,10 +807,18 @@ const make = Effect.gen(function* () {
         const work = draft.tasks.filter((entry) => entry.kind === "work");
         const reviewOf = new Map<string, LanGroupAssignee>();
         const reviewed = new Map<string, ReadonlyArray<string>>();
+        // What a review also waits on, the work it checks waits on: the review opens only then.
+        const reviewWaits = new Map<string, ReadonlyArray<string>>();
         for (const entry of draft.tasks) {
           if (entry.kind !== "review") continue;
           reviewed.set(entry.ref, entry.reviews);
-          for (const ref of entry.reviews) reviewOf.set(ref, entry.assignee);
+          for (const ref of entry.reviews) {
+            reviewOf.set(ref, entry.assignee);
+            reviewWaits.set(
+              ref,
+              entry.waitsOn.filter((waited) => !entry.reviews.includes(waited)),
+            );
+          }
         }
         const ids = new Map<string, LanGroupTaskId>();
         for (const entry of work) ids.set(entry.ref, LanGroupTaskId.make(yield* newId("task")));
@@ -791,7 +845,7 @@ const make = Effect.gen(function* () {
                   : { mode: "reviewer", reviewer },
               waitsOn: [
                 ...new Set(
-                  entry.waitsOn.flatMap((ref) =>
+                  [...entry.waitsOn, ...(reviewWaits.get(entry.ref) ?? [])].flatMap((ref) =>
                     (reviewed.get(ref) ?? [ref]).flatMap((id) => ids.get(id) ?? []),
                   ),
                 ),
@@ -869,6 +923,26 @@ const make = Effect.gen(function* () {
     ((reviewer.type !== "member" || !members.has(reviewer.memberId)) &&
       (caller.isOwner || requesters.includes(caller.memberId)));
 
+  /** Someone standing in for the reviewer never settles work they did themselves. */
+  const requireNotOwnWork = (
+    reviewer: LanGroupAssignee,
+    caller: LanGroupBoardCaller,
+    items: ReadonlyArray<LanGroupTask>,
+  ) => {
+    if (reviewer.type === "member" && reviewer.memberId === caller.memberId) return Effect.void;
+    const own = items.filter(
+      (item) => item.assignee.type === "member" && item.assignee.memberId === caller.memberId,
+    );
+    return own.length === 0
+      ? Effect.void
+      : Effect.fail(
+          boardError(
+            "forbidden",
+            `You did ${own.map((item) => `"${item.title}"`).join(", ")} yourself, so you cannot review it in the reviewer's stead. Ask the group owner or pick another reviewer.`,
+          ),
+        );
+  };
+
   const requesterIds = (unit: LanGroupReviewUnit, board: Board): Array<LanGroupMemberId> => {
     if (unit.type === "task") {
       const task = board.index.tasks.get(unit.taskId);
@@ -925,6 +999,11 @@ const make = Effect.gen(function* () {
         if (task.column !== "review" || !lanGroupReviewOpen(unit, board.index)) {
           return yield* notReady;
         }
+        yield* requireNotOwnWork(
+          unit.reviewer,
+          caller,
+          unit.type === "requirement" ? [task] : lanGroupReviewUnitTasks(unit, board.index),
+        );
         if (unit.type === "requirement") {
           return {
             tasks: [
@@ -978,6 +1057,7 @@ const make = Effect.gen(function* () {
         const items = lanGroupReviewUnitTasks(unit, board.index).filter(
           (task) => task.column === "review",
         );
+        yield* requireNotOwnWork(unit.reviewer, caller, items);
         const reasons = new Map<string, string>(
           command.returns.map((entry) => [entry.taskId, entry.reason]),
         );
@@ -1049,7 +1129,29 @@ const make = Effect.gen(function* () {
         const items = lanGroupReviewUnitTasks(unit, board.index).filter(
           (entry) => entry.column === "review",
         );
-        if (command.verdict === "pass") return { tasks: items.map((entry) => done(entry, now)) };
+        const returns = command.returns ?? [];
+        if (command.verdict === "pass") {
+          if (returns.length > 0) {
+            return yield* boardError("invalid", 'Items to send back go with a "return" verdict.');
+          }
+          return { tasks: items.map((entry) => done(entry, now)) };
+        }
+        // Only some items: those go back with their reasons, the rest pass.
+        if (returns.length > 0) {
+          if (returns.some((entry) => !items.some((item) => item.id === entry.taskId))) {
+            return yield* boardError("invalid", "Only items waiting for this review can go back.");
+          }
+          const tasks: Array<LanGroupTask> = [];
+          for (const item of items) {
+            const back = returns.find((entry) => entry.taskId === item.id);
+            tasks.push(
+              back === undefined
+                ? done(item, now)
+                : yield* returned(item, back.reason, subject.requestedBy, now),
+            );
+          }
+          return { tasks };
+        }
         if (command.reason.length === 0) {
           return yield* boardError("invalid", "Say why the work goes back.");
         }
@@ -1091,9 +1193,11 @@ const make = Effect.gen(function* () {
       const problem = assigneeProblem(input.review.reviewer, members);
       if (problem !== null) return yield* boardError("invalid", problem);
     }
-    const id = LanGroupTaskId.make(yield* newId("task"));
+    const id = LanGroupTaskId.make(yield* createdId("task", input.caller));
     const after = yield* commit(groupId, (board, now) =>
       Effect.gen(function* () {
+        const made = board.index.tasks.get(id);
+        if (made !== undefined) return { tasks: [made] };
         const requirement =
           input.requirementId === null
             ? null
@@ -1284,11 +1388,13 @@ const make = Effect.gen(function* () {
         }
         if (!isArchived(task)) return { tasks: [task] };
         const restored: LanGroupTask = { ...task, archivedAt: null, updatedAt: now };
+        yield* requireSound(withChanges(board, [restored]), { reviewers: [restored] });
         if (!isAiTask(task) || task.column !== "todo" || endedUndone(task)) {
           return { tasks: [restored] };
         }
+        // The person restoring it asks for the new round, even for work an AI handed out.
         yield* setRoundRequester(task.id, caller.memberId);
-        return { tasks: [nextRound(restored, "first", now)] };
+        return { tasks: [nextRound(restored, "retry", now)] };
       }),
     );
   });
@@ -1591,9 +1697,11 @@ const make = Effect.gen(function* () {
   ) {
     const title = yield* requireTitle(command.title, "requirement");
     yield* requireRequirementPeople(caller.groupId, command);
-    const id = LanGroupRequirementId.make(yield* newId("req"));
+    const id = LanGroupRequirementId.make(yield* createdId("req", caller));
     yield* commit(caller.groupId, (board, now) =>
       Effect.gen(function* () {
+        const made = board.index.requirements.get(id);
+        if (made !== undefined) return { requirements: [made] };
         if (command.parentId !== null) {
           const parent = yield* requireRequirement(board, command.parentId);
           if (parent.parentId !== null) {
@@ -1774,12 +1882,15 @@ const make = Effect.gen(function* () {
         const restored = { ...requirement, archivedAt: null, updatedAt: now };
         const after = withChanges(board, [], [restored]);
         // Its AI rounds that had not started are offered again, like a restored task's.
+        const live = lanGroupRequirementTasks(requirement.id, after.index).filter(
+          (task) => !lanGroupTaskArchived(task, after.index),
+        );
+        yield* requireSound(after, { reviewers: live });
         const tasks: Array<LanGroupTask> = [];
-        for (const task of lanGroupRequirementTasks(requirement.id, after.index)) {
-          if (lanGroupTaskArchived(task, after.index) || !isAiTask(task)) continue;
-          if (task.column !== "todo" || endedUndone(task)) continue;
+        for (const task of live) {
+          if (!isAiTask(task) || task.column !== "todo" || endedUndone(task)) continue;
           yield* setRoundRequester(task.id, caller.memberId);
-          tasks.push(nextRound(task, "first", now));
+          tasks.push(nextRound(task, "retry", now));
         }
         return { requirements: [restored], tasks };
       }),
@@ -1823,11 +1934,12 @@ const make = Effect.gen(function* () {
   ) {
     const maintainerId = command.maintainerId ?? caller.memberId;
     yield* requireMember(caller.groupId, maintainerId);
-    const id = LanGroupDocLinkId.make(yield* newId("doc"));
+    const id = LanGroupDocLinkId.make(yield* createdId("doc", caller));
     yield* commit(caller.groupId, (board, now) =>
       Effect.gen(function* () {
         const owner = yield* docLinkOwner(board, command.target, caller);
         const links = owner.type === "task" ? owner.task.docLinks : owner.requirement.docLinks;
+        if (links.some((link) => link.id === id)) return withDocLinks(owner, links, now);
         if (links.length >= LAN_GROUP_DOC_LINKS_MAX) {
           return yield* boardError(
             "invalid",

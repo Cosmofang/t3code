@@ -959,7 +959,7 @@ it.layer(layer)("LanGroupBoard", (it) => {
       // Its old offer was withdrawn; the next round is offered and judged as asked by the restorer.
       assert.deepStrictEqual(
         [restored.archivedAt, restored.round, restored.roundKind, restored.id],
-        [null, 1, "first", task],
+        [null, 1, "retry", task],
       );
       assert.strictEqual(yield* b.board.roundRequester(b.groupId, task), OWNER);
       assert.deepStrictEqual(
@@ -1190,6 +1190,327 @@ it.layer(layer)("LanGroupBoard", (it) => {
       assert.deepStrictEqual(
         [(yield* b.requirementOf(second)).order, (yield* b.requirementOf(req)).order],
         [0, 1],
+      );
+    }),
+  );
+
+  it.effect("starts a new review round when what an open review settles changes", () =>
+    Effect.gen(function* () {
+      const b = yield* onBoard("review-set");
+      const req = yield* b.requirement(OWNER, "Export");
+      const sub = yield* b.requirement(OWNER, "Code", {
+        parentId: req,
+        reviewer: { type: "group-ai" },
+      });
+      const a = yield* b.task(OWNER, "A", { requirementId: sub, assignee: person(XIAOWANG) });
+      const later = yield* b.task(OWNER, "B", {
+        requirementId: sub,
+        assignee: person(XIAOWANG),
+        review: { mode: "reviewer", reviewer: person(LISI) },
+      });
+      yield* b.send(XIAOWANG, { type: "task.complete", taskId: a });
+      yield* b.send(XIAOWANG, { type: "task.complete", taskId: later });
+      const jobTaskId = lanGroupReviewJobTaskId(sub);
+      const [offered] = yield* b.board.readyAiReviews(b.groupId);
+      assert.deepStrictEqual([offered?.round, offered?.items.map((t) => t.id)], [0, [a]]);
+      yield* b.board.applyReviewProgress(b.groupId, jobTaskId, progress(0, "started"));
+      // B joins the whole review while the AI checks only A.
+      yield* b.send(OWNER, {
+        type: "task.setReview",
+        taskId: later,
+        review: { mode: "with-parent" },
+      });
+      assert.strictEqual((yield* b.requirementOf(sub)).reviewRound, 1);
+      const stale = yield* Effect.flip(
+        b.send(OWNER, {
+          type: "job.review",
+          jobId: lanGroupJobId(jobTaskId, 0),
+          verdict: "pass",
+          reason: "",
+        }),
+      );
+      assert.strictEqual(stale.code, "conflict");
+      assert.deepStrictEqual(
+        [(yield* b.get(a)).column, (yield* b.get(later)).column],
+        ["review", "review"],
+      );
+      const [next] = yield* b.board.readyAiReviews(b.groupId);
+      assert.deepStrictEqual([next?.round, next?.items.length], [1, 2]);
+    }),
+  );
+
+  it.effect("never completes delivered work by changing how it is reviewed", () =>
+    Effect.gen(function* () {
+      const b = yield* onBoard("review-mode");
+      const parent = yield* b.task(OWNER, "Parent", {
+        review: { mode: "reviewer", reviewer: person(OWNER) },
+      });
+      yield* b.board.applyProgress(b.groupId, parent, progress(0, "started"));
+      const child = (yield* b.send(OWNER, {
+        type: "job.delegate",
+        parentJobId: lanGroupJobId(parent, 0),
+        callId: "child",
+        assignee: person(LISI),
+        title: "Child",
+        details: "",
+        acceptanceCriteria: [],
+        afterParent: false,
+      })).taskIds![0]!;
+      assert.deepStrictEqual((yield* b.get(child)).review, { mode: "with-parent" });
+      yield* b.send(LISI, { type: "task.complete", taskId: child });
+      assert.strictEqual((yield* b.get(child)).column, "review");
+      const none = yield* Effect.flip(
+        b.send(OWNER, { type: "task.setReview", taskId: parent, review: { mode: "none" } }),
+      );
+      assert.strictEqual(none.code, "conflict");
+      assert.strictEqual((yield* b.get(child)).column, "review");
+    }),
+  );
+
+  it.effect("moves an AI round that came to wait on something to its next round", () =>
+    Effect.gen(function* () {
+      const b = yield* onBoard("late-wait");
+      const first = yield* b.task(OWNER, "First", { assignee: person(XIAOWANG) });
+      const ai = yield* b.task(OWNER, "AI work");
+      assert.include(
+        (yield* b.board.readyAiTasks(b.groupId)).map((task) => task.id),
+        ai,
+      );
+      yield* b.send(OWNER, { type: "task.setWaitsOn", taskId: ai, waitsOn: [first] });
+      const moved = yield* b.get(ai);
+      assert.deepStrictEqual([moved.round, moved.roundKind], [1, "first"]);
+      assert.notInclude(
+        (yield* b.board.readyAiTasks(b.groupId)).map((task) => task.id),
+        ai,
+      );
+      // Its sub-requirement coming to wait on another moves it on as well.
+      const req = yield* b.requirement(OWNER, "Export");
+      const one = yield* b.requirement(OWNER, "One", { parentId: req });
+      const two = yield* b.requirement(OWNER, "Two", { parentId: req });
+      yield* b.task(OWNER, "One task", { requirementId: one, assignee: person(XIAOWANG) });
+      const later = yield* b.task(OWNER, "Two task", { requirementId: two });
+      yield* b.send(OWNER, { type: "requirement.update", requirementId: two, waitsOn: [one] });
+      assert.strictEqual((yield* b.get(later)).round, 1);
+    }),
+  );
+
+  it.effect("restores a handed-out task as asked for by the one who restores it", () =>
+    Effect.gen(function* () {
+      const b = yield* onBoard("restore-origin");
+      const parent = yield* b.task(LISI, "Parent");
+      yield* b.board.applyProgress(b.groupId, parent, progress(0, "started"));
+      const child = (yield* b.send(OWNER, {
+        type: "job.delegate",
+        parentJobId: lanGroupJobId(parent, 0),
+        callId: "child",
+        assignee: { type: "member-ai", memberId: LISI },
+        title: "Child",
+        details: "",
+        acceptanceCriteria: [],
+        afterParent: false,
+      })).taskIds![0]!;
+      yield* b.board.changeTask(
+        caller(b.groupId, OWNER),
+        child,
+        { kind: "delete" },
+        {
+          offered: false,
+          accepted: false,
+        },
+      );
+      // The group owner restores it; 李四 asked for the work it came from.
+      yield* b.send(OWNER, { type: "task.restore", taskId: child });
+      const restored = yield* b.get(child);
+      assert.deepStrictEqual([restored.round, restored.roundKind], [1, "retry"]);
+      assert.strictEqual(yield* b.board.roundRequester(b.groupId, child), OWNER);
+    }),
+  );
+
+  it.effect("refuses a restore that would have the doer review their own work", () =>
+    Effect.gen(function* () {
+      const b = yield* onBoard("restore-self-review");
+      const task = yield* b.task(OWNER, "Notes", {
+        assignee: person(XIAOWANG),
+        review: { mode: "reviewer", reviewer: person(LISI) },
+      });
+      yield* b.board.changeTask(
+        caller(b.groupId, OWNER),
+        task,
+        { kind: "delete" },
+        {
+          offered: false,
+          accepted: false,
+        },
+      );
+      // Archived, its reviewer changes to the one who does it (an old row, say).
+      const sql = yield* SqlClient.SqlClient;
+      const selfReview = `{"mode":"reviewer","reviewer":{"type":"member","memberId":"${XIAOWANG}"}}`;
+      yield* sql`UPDATE lan_group_tasks SET review = ${selfReview} WHERE task_id = ${task}`;
+      const refused = yield* Effect.flip(b.send(OWNER, { type: "task.restore", taskId: task }));
+      assert.strictEqual(refused.code, "invalid");
+      assert.isNotNull((yield* b.get(task)).archivedAt);
+    }),
+  );
+
+  it.effect("never lets a stand-in reviewer settle work they did themselves", () =>
+    Effect.gen(function* () {
+      const b = yield* onBoard("stand-in");
+      // The owner did it; its AI reviewer failed, and the owner may stand in for it.
+      const own = yield* b.task(LISI, "Own", {
+        assignee: person(OWNER),
+        review: { mode: "reviewer", reviewer: { type: "group-ai" } },
+      });
+      yield* b.send(OWNER, { type: "task.complete", taskId: own });
+      const refused = yield* Effect.flip(b.send(OWNER, { type: "review.pass", taskId: own }));
+      assert.strictEqual(refused.code, "forbidden");
+      assert.include(refused.message, '"Own"');
+      // Its requester, who did not do it, may.
+      yield* b.send(LISI, { type: "review.pass", taskId: own });
+      assert.strictEqual((yield* b.get(own)).column, "done");
+
+      const req = yield* b.requirement(XIAOWANG, "Export");
+      const sub = yield* b.requirement(XIAOWANG, "Code", {
+        parentId: req,
+        reviewer: { type: "group-ai" },
+      });
+      const mine = yield* b.task(XIAOWANG, "Mine", {
+        requirementId: sub,
+        assignee: person(XIAOWANG),
+      });
+      const theirs = yield* b.task(XIAOWANG, "Theirs", {
+        requirementId: sub,
+        assignee: person(LISI),
+      });
+      yield* b.send(XIAOWANG, { type: "task.complete", taskId: mine });
+      yield* b.send(LISI, { type: "task.complete", taskId: theirs });
+      const whole = yield* Effect.flip(
+        b.send(XIAOWANG, { type: "requirement.review", requirementId: sub, returns: [] }),
+      );
+      assert.strictEqual(whole.code, "forbidden");
+      assert.include(whole.message, '"Mine"');
+      yield* b.send(OWNER, { type: "requirement.review", requirementId: sub, returns: [] });
+      assert.strictEqual((yield* b.get(mine)).column, "done");
+    }),
+  );
+
+  it.effect("carries a draft review's other waits over to the work it checks", () =>
+    Effect.gen(function* () {
+      const board = yield* LanGroupBoard;
+      const groupId = LanGroupId.make("group-review-waits");
+      const draft = yield* board.createDraft(groupId, {
+        title: "Plan",
+        requestedBy: OWNER,
+        sourceMessageId: null,
+        tasks: [
+          work("fields", person(XIAOWANG)),
+          work("code", { type: "group-ai" }),
+          { ...review("check", ["code"]), waitsOn: ["code", "fields"] },
+        ],
+      });
+      yield* board.handleCommand(caller(groupId, OWNER), {
+        type: "draft.confirm",
+        draftId: draft.id,
+      });
+      const { tasks } = yield* board.snapshot(groupId);
+      const byTitle = (title: string) => tasks.find((task) => task.title === title)!;
+      assert.deepStrictEqual(byTitle("Task code").waitsOn, [byTitle("Task fields").id]);
+    }),
+  );
+
+  it.effect("refuses a task that waits on itself, from a draft too", () =>
+    Effect.gen(function* () {
+      const board = yield* LanGroupBoard;
+      const groupId = LanGroupId.make("group-self-wait");
+      const draft = yield* board.createDraft(groupId, {
+        title: "Plan",
+        requestedBy: OWNER,
+        sourceMessageId: null,
+        tasks: [work("a", { type: "group-ai" }, ["a"])],
+      });
+      const error = yield* Effect.flip(
+        board.handleCommand(caller(groupId, OWNER), { type: "draft.confirm", draftId: draft.id }),
+      );
+      assert.include(error.message, "circle");
+      assert.deepStrictEqual((yield* board.snapshot(groupId)).tasks, []);
+    }),
+  );
+
+  it.effect("lets an AI reviewer send back only some items", () =>
+    Effect.gen(function* () {
+      const b = yield* onBoard("ai-partial");
+      const req = yield* b.requirement(OWNER, "Export");
+      const sub = yield* b.requirement(OWNER, "Code", {
+        parentId: req,
+        reviewer: { type: "group-ai" },
+      });
+      const a = yield* b.task(OWNER, "A", { requirementId: sub, assignee: person(XIAOWANG) });
+      const c = yield* b.task(OWNER, "C", { requirementId: sub, assignee: person(LISI) });
+      yield* b.send(XIAOWANG, { type: "task.complete", taskId: a });
+      yield* b.send(LISI, { type: "task.complete", taskId: c });
+      const jobTaskId = lanGroupReviewJobTaskId(sub);
+      yield* b.board.applyReviewProgress(b.groupId, jobTaskId, progress(0, "started"));
+      const notAnItem = yield* Effect.flip(
+        b.send(OWNER, {
+          type: "job.review",
+          jobId: lanGroupJobId(jobTaskId, 0),
+          verdict: "return",
+          reason: "",
+          returns: [{ taskId: "task:missing" as LanGroupTaskId, reason: "No." }],
+        }),
+      );
+      assert.strictEqual(notAnItem.code, "invalid");
+      yield* b.send(OWNER, {
+        type: "job.review",
+        jobId: lanGroupJobId(jobTaskId, 0),
+        verdict: "return",
+        reason: "",
+        returns: [{ taskId: c, reason: "Needs tests." }],
+      });
+      const back = yield* b.get(c);
+      assert.deepStrictEqual(
+        [(yield* b.get(a)).column, back.column, back.returnReason],
+        ["done", "todo", "Needs tests."],
+      );
+    }),
+  );
+
+  it.effect("creates nothing twice when a create is retried with its request id", () =>
+    Effect.gen(function* () {
+      const b = yield* onBoard("retry-create");
+      const as = { ...caller(b.groupId, OWNER), requestId: "req-1" };
+      const create = {
+        type: "requirement.create",
+        parentId: null,
+        title: "Export",
+        details: "",
+      } as const;
+      const first = yield* b.board.handleCommand(as, create);
+      const again = yield* b.board.handleCommand(as, create);
+      assert.strictEqual(again.requirementId, first.requirementId);
+      const task = {
+        type: "task.create",
+        title: "T",
+        details: "",
+        acceptanceCriteria: [],
+        assignee: { type: "group-ai" },
+        waitsOn: [],
+      } as const;
+      const t1 = yield* b.board.handleCommand({ ...as, requestId: "req-2" }, task);
+      const t2 = yield* b.board.handleCommand({ ...as, requestId: "req-2" }, task);
+      assert.deepStrictEqual(t2.taskIds, t1.taskIds);
+      const link = {
+        type: "docLink.add",
+        target: { type: "requirement", requirementId: first.requirementId! },
+        title: "Doc",
+        url: "https://example.invalid/doc",
+      } as const;
+      const l1 = yield* b.board.handleCommand({ ...as, requestId: "req-3" }, link);
+      const l2 = yield* b.board.handleCommand({ ...as, requestId: "req-3" }, link);
+      assert.strictEqual(l2.docLinkId, l1.docLinkId);
+      const view = yield* b.board.snapshot(b.groupId);
+      assert.deepStrictEqual(
+        [view.requirements.length, view.tasks.length, view.requirements[0]?.docLinks.length],
+        [1, 1, 1],
       );
     }),
   );

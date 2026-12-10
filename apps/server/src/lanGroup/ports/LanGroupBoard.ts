@@ -69,6 +69,8 @@ export interface LanGroupBoardCaller {
   readonly groupId: LanGroupId;
   readonly memberId: LanGroupMemberId;
   readonly isOwner: boolean;
+  /** The command's request id: what it creates gets ids from it, so a retry creates nothing new. */
+  readonly requestId?: string;
 }
 
 /** An open review whose reviewer is an AI; the AI line offers each round once. */

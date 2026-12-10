@@ -960,6 +960,7 @@ it.effect("offers an AI's review with the work it checks, from that work's branc
       assert.strictEqual(job?.baseBranch, "lan/export-excel");
       assert.deepStrictEqual(job?.review, [
         {
+          taskId: "task-code" as LanGroupTaskId,
           title: world.tasks.get("task-code")!.title,
           details: world.tasks.get("task-code")!.details,
           acceptanceCriteria: ["金额两位小数"],
@@ -1245,6 +1246,61 @@ it.effect("offers a retried round as asked for by whoever retried it, with the t
       assert.strictEqual(
         world.published.filter(({ event }) => event.type === "job.offered").length,
         2,
+      );
+    }),
+  ),
+);
+
+it.effect("withdraws an offer whose task moved on, and refuses a yes to a round that waits", () =>
+  run(({ world }) =>
+    Effect.gen(function* () {
+      world.hosted = true;
+      const ai = yield* buildAi;
+      world.tasks.set(
+        "task-fields",
+        task("task-fields", { assignee: { type: "member", memberId: XIAOWANG } }),
+      );
+      world.tasks.set(
+        "task-tests",
+        task("task-tests", {
+          assignee: { type: "member-ai", memberId: LISI },
+          docLinks: [
+            {
+              id: "doc-cases" as never,
+              title: "测试用例",
+              url: "https://example.invalid/cases",
+              maintainerId: LISI,
+            },
+          ],
+        }),
+      );
+      yield* ai.jobs.offerReady(GROUP);
+      const offered = world.published.flatMap(({ event }) =>
+        event.type === "job.offered" ? [event.job] : [],
+      );
+      assert.deepStrictEqual(offered[0]?.docLinks, [
+        { title: "测试用例", url: "https://example.invalid/cases" },
+      ]);
+      const jobId = lanGroupJobId("task-tests" as LanGroupTaskId, 0);
+      // It came to wait on 小王's fields before 李四's machine said yes.
+      world.tasks.set("task-tests", {
+        ...world.tasks.get("task-tests")!,
+        waitsOn: ["task-fields" as LanGroupTaskId],
+      });
+      const late = yield* ai.jobs
+        .handleCommand(
+          { groupId: GROUP, memberId: LISI },
+          { type: "job.decide", jobId, decision: "accept" },
+        )
+        .pipe(Effect.flip);
+      assert.strictEqual(late.code, "conflict");
+      // The board moved it to its next round: the open offer goes back.
+      world.tasks.set("task-tests", { ...world.tasks.get("task-tests")!, round: 1 });
+      yield* ai.jobs.offerReady(GROUP);
+      assert.isTrue(
+        world.published.some(
+          ({ event, to }) => event.type === "job.withdrawn" && event.jobId === jobId && to === LISI,
+        ),
       );
     }),
   ),

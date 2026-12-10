@@ -414,6 +414,39 @@ const JOB: LanGroupJob = {
   offeredAt: "2026-12-04T01:00:00.000Z",
 };
 
+it("lists the task's documents, and names each item a review may send back", () => {
+  assert.notInclude(jobPrompt(JOB), "Documents:");
+  const withDocs = {
+    ...JOB,
+    docLinks: [
+      { title: "需求文档", url: "https://example.invalid/prd" },
+      { title: "测试用例", url: "https://example.invalid/cases" },
+    ],
+  };
+  assert.include(
+    jobPrompt(withDocs),
+    "Documents:\n- 需求文档: https://example.invalid/prd\n- 测试用例: https://example.invalid/cases",
+  );
+  const review = {
+    ...withDocs,
+    review: [
+      {
+        taskId: "task-tests" as LanGroupJob["taskId"],
+        title: "补导出测试",
+        details: "",
+        acceptanceCriteria: [],
+        prUrl: null,
+        branch: null,
+        summary: null,
+      },
+    ],
+  };
+  const prompt = jobPrompt(review);
+  assert.include(prompt, "Task id: task-tests");
+  assert.include(prompt, "https://example.invalid/prd");
+  assert.include(prompt, "`returns`");
+});
+
 it("says by round kind why a round started, and never calls a retry sent back", () => {
   assert.notInclude(jobPrompt(JOB), "round");
   const returned = {

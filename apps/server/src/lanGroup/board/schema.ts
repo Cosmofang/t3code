@@ -262,9 +262,21 @@ const migrateToRequirements = Effect.gen(function* () {
     }
   }
   const migratedAt = DateTime.formatIso(yield* DateTime.now);
+  const offers =
+    (yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'lan_group_job_offers'
+    `).length > 0;
   for (const row of rows) {
     if (row.kind === "review" && row.archived_at === null) {
       yield* sql`UPDATE lan_group_tasks SET archived_at = ${migratedAt} WHERE task_id = ${row.task_id}`;
+      // Its AI job is replaced by the review job of the work it checked; the machine hears so
+      // when it reconnects, and its reports and verdict find nothing to change.
+      if (offers) {
+        yield* sql`
+          UPDATE lan_group_job_offers SET decision = 'withdrawn', updated_at = ${migratedAt}
+          WHERE task_id = ${row.task_id} AND (decision IS NULL OR decision = 'accept')
+        `;
+      }
     }
   }
 
@@ -276,9 +288,12 @@ const migrateToRequirements = Effect.gen(function* () {
     siblings.set(key, order + 1);
     const review = reviewOf.get(row.task_id);
     // Waiting on a review meant waiting on the work it checks to pass, which is that work done now.
+    // What its review also waited on, the work now waits on itself: the review opens only then.
+    const extra =
+      review === undefined ? [] : review.waits_on.filter((id) => !review.reviews.includes(id));
     const waitsOn = [
       ...new Set(
-        row.waits_on.flatMap((id) => {
+        [...row.waits_on, ...extra].flatMap((id) => {
           const waited = byId.get(id);
           return waited?.kind === "review" ? waited.reviews : [id];
         }),
