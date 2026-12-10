@@ -156,9 +156,19 @@ const board02: Array<LanGroupTask> = [
   }),
 ];
 
+/**
+ * Delivered, waiting for its reviewer. The release was let go early here (it no longer waits on
+ * the tests), since work still waiting on something is not reviewed.
+ */
+const delivered = (entry: LanGroupTask): LanGroupTask => ({
+  ...entry,
+  column: "review",
+  waitsOn: entry.id === T4 ? [] : entry.waitsOn,
+});
+
 /** Prototype 03: the tests and the release are delivered and wait for their reviewers. */
 const board03 = board02.map((entry) =>
-  entry.id === T3 || entry.id === T4 ? { ...entry, column: "review" as const } : entry,
+  entry.id === T3 || entry.id === T4 ? delivered(entry) : entry,
 );
 
 describe("group board view", () => {
@@ -175,6 +185,11 @@ describe("group board view", () => {
       task({ ...board02[0]!, id: "x" as LanGroupTaskId, requirementId: null }),
     ];
     expect(sharedRequirement(mixed, indexTasks(mixed))).toBeNull();
+  });
+
+  it("lists a column in the order its tasks were put in", () => {
+    const reordered = board02.map((entry, index) => ({ ...entry, order: board02.length - index }));
+    expect(tasksByColumn(reordered).done.map((entry) => entry.id)).toEqual([T2, T1]);
   });
 
   it("names who a task is for, and what it waits on", () => {
@@ -352,7 +367,7 @@ describe("group board view", () => {
       approver: ZHANGSAN,
     });
     const atReview = board02.map((entry) =>
-      entry.id === T3 || entry.id === T4 ? { ...entry, column: "review" as const } : entry,
+      entry.id === T3 || entry.id === T4 ? delivered(entry) : entry,
     );
     expect(nextStep(atReview[2]!, indexTasks(atReview), ZHANGSAN)).toEqual({
       kind: "review",
@@ -494,7 +509,7 @@ describe("group board view", () => {
 
   it("collects what waits for me and the newest tasks", () => {
     const atReview = board02.map((entry) =>
-      entry.id === T3 || entry.id === T4 ? { ...entry, column: "review" as const } : entry,
+      entry.id === T3 || entry.id === T4 ? delivered(entry) : entry,
     );
     const mine = task({
       id: "task-mine" as LanGroupTaskId,
@@ -614,7 +629,7 @@ describe("group board view", () => {
       column: "todo" as const,
       progress: { ...failedRound(0), stage: "waiting-approval" as const, summary: null },
     };
-    const atReview = { ...board02[3]!, column: "review" as const };
+    const atReview = delivered(board02[3]!);
     const snapshot = {
       group: {
         id: "group-export" as LanGroupId,

@@ -224,6 +224,44 @@ describe("LanGroupBoardTab", () => {
     expect(screen.container.textContent).not.toContain("Pass");
   });
 
+  it("takes a requirement's tasks off the board once it is archived", async () => {
+    using group = fakeGroup("zhangsan", false, (tasks) =>
+      tasks.map((task) =>
+        task.id === RELEASE ? { ...task, requirementId: "req-login" as never } : task,
+      ),
+    );
+    await page.viewport(1240, 860);
+    await using screen = await render(<Board initial={null} />);
+    await expect.element(screen.getByText("验收 Excel 导出", { exact: true })).toBeVisible();
+    await group.push({
+      type: "requirement.upserted",
+      requirement: {
+        id: "req-login" as never,
+        groupId: GROUP,
+        parentId: null,
+        title: "登录页改版",
+        details: "",
+        requestedBy: "member-lisi" as LanGroupMemberId,
+        ownerId: "member-lisi" as LanGroupMemberId,
+        defaultAssignee: null,
+        reviewer: { type: "member", memberId: "member-lisi" as LanGroupMemberId },
+        waitsOn: [],
+        order: 1,
+        docLinks: [],
+        reviewRound: 0,
+        reviewProgress: null,
+        draftId: null,
+        sourceMessageId: null,
+        archivedAt: "2026-12-04T03:00:00.000Z",
+        createdAt: "2026-12-04T01:00:00.000Z",
+        updatedAt: "2026-12-04T03:00:00.000Z",
+      },
+    });
+    await expect
+      .element(screen.getByText("验收 Excel 导出", { exact: true }))
+      .not.toBeInTheDocument();
+  });
+
   it("lets the reviewer pass the delivered work of prototype 03", async () => {
     using _group = fakeGroup("lisi", true);
     await page.viewport(1240, 860);

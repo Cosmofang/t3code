@@ -37,14 +37,14 @@ export const indexTasks = (
 
 export const isAiWork = (task: LanGroupTask) => task.assignee.type !== "member";
 
-/** Each column's tasks, in the order they went onto the board. */
+/** Each column's tasks, in their order within their parent, then the order they came on. */
 export function tasksByColumn(
   tasks: ReadonlyArray<LanGroupTask>,
 ): Record<BoardColumn, Array<LanGroupTask>> {
   const columns = Object.fromEntries(
     BOARD_COLUMN_ORDER.map((column) => [column, [] as Array<LanGroupTask>]),
   ) as Record<BoardColumn, Array<LanGroupTask>>;
-  for (const task of tasks) columns[task.column].push(task);
+  for (const task of [...tasks].sort((a, b) => a.order - b.order)) columns[task.column].push(task);
   return columns;
 }
 
@@ -158,7 +158,7 @@ export function settlesReviewInStead(
 export const currentStage = (task: LanGroupTask): LanGroupJobStage | null =>
   task.progress !== null && task.progress.round === task.round ? task.progress.stage : null;
 
-export const isRemoved = (task: LanGroupTask) => task.archivedAt != null;
+const isRemoved = (task: LanGroupTask) => task.archivedAt != null;
 
 /** Who acts on a task next, as its card and detail say it. */
 export type NextStep =
