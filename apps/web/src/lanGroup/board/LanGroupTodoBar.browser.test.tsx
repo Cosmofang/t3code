@@ -69,7 +69,7 @@ it("lists what waits for me and accepts my AI's job from its progress card", asy
 
   // My AI waits for my yes on the tests; the click goes to its card in the chat.
   const bar = page.getByRole("region", { name: "Waiting for you" });
-  await expect.element(bar.getByText("Waiting for you · 1")).toBeVisible();
+  await expect.element(bar.getByText("Waiting for you · 2")).toBeVisible();
   await bar.getByRole("button", { name: "Accept “补导出测试” for your AI" }).click();
   expect(readMessageFocus()).toMatchObject({ groupId: GROUP, messageId: "msg-6" });
 
@@ -77,7 +77,9 @@ it("lists what waits for me and accepts my AI's job from its progress card", asy
   await expect
     .element(screen.getByText("Accepted. The AI starts once it has a project to work in."))
     .toBeVisible();
-  await expect.element(bar).not.toBeInTheDocument();
+  await expect.element(bar.getByText("Waiting for you · 1")).toBeVisible();
+  await bar.getByRole("button", { name: "Confirm the draft “整理财务部历史 CSV 样本”" }).click();
+  expect(readMessageFocus()).toMatchObject({ groupId: GROUP, messageId: "msg-8" });
 });
 
 it("shows the owner the draft to confirm, and the group's recent tasks", async () => {

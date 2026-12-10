@@ -485,6 +485,7 @@ export const LanGroupDraftStatus = Schema.Literals(["pending", "confirmed", "dis
 export type LanGroupDraftStatus = typeof LanGroupDraftStatus.Type;
 
 export const LanGroupDraft = Schema.Struct({
+  version: Schema.optional(NonNegativeInt),
   id: LanGroupDraftId,
   title: TrimmedNonEmptyString,
   requestedBy: LanGroupMemberId,
@@ -638,6 +639,7 @@ export type LanGroupJobMessage = typeof LanGroupJobMessage.Type;
 
 /** What changes on a task; the fields left out stay as they are. */
 export const LanGroupTaskEdit = Schema.Struct({
+  appendAcceptanceCriteria: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   title: Schema.optional(TrimmedNonEmptyString),
   details: Schema.optional(Schema.String),
   acceptanceCriteria: Schema.optional(Schema.Array(Schema.String)),
@@ -742,11 +744,16 @@ export const LanGroupCommand = Schema.Union([
   }),
   Schema.Struct({ type: Schema.Literal("read.mark"), seq: NonNegativeInt }),
   // A pending draft: its requester or the group owner. Confirming again puts nothing new up.
-  Schema.Struct({ type: Schema.Literal("draft.confirm"), draftId: LanGroupDraftId }),
+  Schema.Struct({
+    type: Schema.Literal("draft.confirm"),
+    draftId: LanGroupDraftId,
+    expectedVersion: Schema.optional(NonNegativeInt),
+  }),
   Schema.Struct({ type: Schema.Literal("draft.discard"), draftId: LanGroupDraftId }),
   /** Whoever may confirm it rewrites what it says, e.g. picks who does a task. */
   Schema.Struct({
     type: Schema.Literal("draft.update"),
+    expectedVersion: Schema.optional(NonNegativeInt),
     draftId: LanGroupDraftId,
     ...LanGroupDraftContent.fields,
   }),
@@ -1048,12 +1055,10 @@ export type LanGroupCommandType = LanGroupCommand["type"];
 
 /** Board commands the group AI may run for the person who asked it; never a review verdict. */
 const LAN_GROUP_AI_OPERATION_TYPES = [
-  "requirement.create",
   "requirement.update",
   "requirement.reorder",
   "requirement.archive",
   "requirement.restore",
-  "task.create",
   "task.update",
   "task.move",
   "task.reorder",
@@ -1074,6 +1079,20 @@ const isLanGroupAiOperation = (command: LanGroupCommand): command is LanGroupAiO
 export const LanGroupAiOperation = LanGroupCommand.pipe(
   Schema.refine(isLanGroupAiOperation, { expected: "a board operation" }),
 );
+
+// Earlier releases stored creation commands in cards. Keep their receipts readable.
+const StoredAiOperation = Schema.Union([
+  LanGroupAiOperation,
+  LanGroupCommand.pipe(
+    Schema.refine(
+      (
+        command,
+      ): command is Extract<LanGroupCommand, { type: "task.create" | "requirement.create" }> =>
+        command.type === "task.create" || command.type === "requirement.create",
+    ),
+  ),
+]);
+export type LanGroupStoredAiOperation = typeof StoredAiOperation.Type;
 
 /** A requirement or task a group AI card touches, as it was when the card was last written. */
 export const LanGroupAiActionItem = Schema.Struct({
@@ -1110,7 +1129,7 @@ export const LanGroupAiAction = Schema.Struct({
   options: Schema.Array(
     Schema.Struct({
       choice: Schema.Literals(["do", "display-order", "waits-on"]),
-      operations: Schema.Array(LanGroupAiOperation),
+      operations: Schema.Array(StoredAiOperation),
     }),
   ),
   items: Schema.Array(LanGroupAiActionItem),
@@ -1125,7 +1144,7 @@ export const LanGroupAiAction = Schema.Struct({
       /** How many of the option's operations ran; fewer when one was refused. */
       ran: NonNegativeInt,
       /** What reverses it, in order; null when something it did cannot be reversed. */
-      undo: Schema.NullOr(Schema.Array(LanGroupAiOperation)),
+      undo: Schema.NullOr(Schema.Array(StoredAiOperation)),
     }),
   ),
   /** Why an operation was refused, or what changed and made it stale. */

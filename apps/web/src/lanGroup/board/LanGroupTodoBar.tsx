@@ -30,12 +30,8 @@ export function LanGroupTodoBar({
   readonly onOpen: (selection: LanGroupBoardSelection) => void;
 }) {
   const gt = useGT();
-  const { group, tasks, members, requirements, me, jobRequests, taskChanges, drafts } = snapshot;
   const pending = usePendingAiRequests();
-  const items = todoItems(
-    { group, tasks, members, requirements, me, jobRequests, taskChanges, drafts },
-    pending,
-  );
+  const items = todoItems(snapshot, pending);
   if (items.length === 0) return null;
 
   const open = (item: TodoItem) => {
@@ -57,6 +53,8 @@ export function LanGroupTodoBar({
             card.jobId === item.jobId &&
             card.requestId === item.requestId
           );
+        case "action":
+          return card?.type === "ai-action" && card.actionId === item.actionId;
         case "change":
           return card?.type === "task-change" && card.proposalId === item.proposalId;
         case "approve":
@@ -65,7 +63,8 @@ export function LanGroupTodoBar({
     });
     if (card !== undefined) requestMessageFocus(groupId, card.id);
     else if (item.kind === "approve" && item.selection) onOpen(item.selection);
-    else if (item.kind !== "draft") onOpen({ type: "task", taskId: item.taskId });
+    else if (item.kind !== "draft" && item.kind !== "action")
+      onOpen({ type: "task", taskId: item.taskId });
   };
 
   return (
@@ -82,7 +81,7 @@ export function LanGroupTodoBar({
         const Icon =
           item.kind === "approve" || item.kind === "request"
             ? BotIcon
-            : item.kind === "change"
+            : item.kind === "change" || item.kind === "action"
               ? PencilIcon
               : item.kind === "review" || item.kind === "whole-review"
                 ? ClipboardCheckIcon
@@ -94,7 +93,7 @@ export function LanGroupTodoBar({
             ? gt("Accept “{title}” for your AI", { title: item.title })
             : item.kind === "request"
               ? gt("Answer the AI working on “{title}”", { title: item.title })
-              : item.kind === "change"
+              : item.kind === "change" || item.kind === "action"
                 ? gt("Decide on a change to “{title}”", { title: item.title })
                 : item.kind === "review"
                   ? gt("Review “{title}”", { title: item.title })
@@ -108,13 +107,15 @@ export function LanGroupTodoBar({
             key={
               item.kind === "draft"
                 ? item.draftId
-                : item.kind === "request"
-                  ? `request:${item.jobId}:${item.requestId}`
-                  : item.kind === "change"
-                    ? item.proposalId
-                    : item.kind === "whole-review"
-                      ? `whole-review:${item.requirementId}`
-                      : `${item.kind}:${item.taskId}`
+                : item.kind === "action"
+                  ? item.actionId
+                  : item.kind === "request"
+                    ? `request:${item.jobId}:${item.requestId}`
+                    : item.kind === "change"
+                      ? item.proposalId
+                      : item.kind === "whole-review"
+                        ? `whole-review:${item.requirementId}`
+                        : `${item.kind}:${item.taskId}`
             }
             type="button"
             onClick={() => open(item)}

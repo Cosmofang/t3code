@@ -738,9 +738,29 @@ describe("group board view", () => {
     expect(todoItems(snapshot, [request, elsewhere])).toEqual([
       { kind: "approve", taskId: T3, title: "补导出测试" },
       { kind: "review", taskId: T4, title: "上线 Excel 导出" },
+      { kind: "draft", draftId: "draft-1", title: "CSV samples" },
       { kind: "task", taskId: mine.id, title: "Sign off the format" },
     ]);
-    // Only the owner confirms drafts.
+    for (const kind of ["proposal", "confirm"] as const) {
+      const action = {
+        id: "action-1",
+        kind,
+        status: "pending",
+        deciders: [LISI],
+        items: [{ title: "Export" }],
+      } as unknown as NonNullable<LanGroupSnapshot["aiActions"]>[number];
+      expect(todoItems({ ...snapshot, aiActions: [action] }, [])).toContainEqual({
+        kind: "action",
+        actionId: "action-1",
+        title: "Export",
+      });
+      expect(
+        todoItems({ ...snapshot, me: ZHANGSAN, aiActions: [action] }, []).some(
+          (item) => item.kind === "action",
+        ),
+      ).toBe(false);
+    }
+    // The owner can also confirm the requester’s draft.
     expect(todoItems({ ...snapshot, me: ZHANGSAN }, [])).toEqual([
       { kind: "draft", draftId: "draft-1", title: "CSV samples" },
     ]);

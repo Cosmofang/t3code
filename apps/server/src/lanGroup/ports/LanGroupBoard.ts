@@ -1,5 +1,6 @@
 import type {
   LanGroupAiRef,
+  LanGroupBoardIndex,
   LanGroupAssignee,
   LanGroupAttachment,
   LanGroupTaskOrigin,
@@ -20,6 +21,16 @@ import type {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import type { SqlError } from "effect/sql/SqlError";
+
+/** A card records a completed step inside the board transaction that performed it. */
+export const BoardCommandReceipt = Context.Reference<{
+  readonly requestId: string;
+  readonly record: (
+    before: LanGroupBoardIndex,
+    after: LanGroupBoardIndex,
+  ) => Effect.Effect<void, SqlError | LanGroupError>;
+} | null>("t3/lanGroup/BoardCommandReceipt", { defaultValue: () => null });
 
 /**
  * The group board on the host: requirements, drafts, tasks, dependencies, reviews. Implemented by

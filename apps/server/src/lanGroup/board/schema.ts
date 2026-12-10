@@ -1,5 +1,10 @@
 import * as DateTime from "effect/DateTime";
-import { LanGroupAssignee, LanGroupMemberId, LanGroupTaskReview } from "@t3tools/contracts";
+import {
+  lanGroupAssigneeKey,
+  LanGroupAssignee,
+  LanGroupMemberId,
+  LanGroupTaskReview,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -114,6 +119,8 @@ const ensureDraftPlans = Effect.gen(function* () {
       (column) => column.name,
     ),
   );
+  if (!columns.has("version"))
+    yield* sql`ALTER TABLE lan_group_drafts ADD COLUMN version INTEGER NOT NULL DEFAULT 0`;
   if (columns.has("sub_requirements")) return;
   for (const [name, definition] of [
     ["sub_requirements", "TEXT NOT NULL DEFAULT '[]'"],
@@ -123,19 +130,63 @@ const ensureDraftPlans = Effect.gen(function* () {
   ] as const) {
     yield* sql.unsafe(`ALTER TABLE lan_group_drafts ADD COLUMN ${name} ${definition}`);
   }
-  const rows = yield* sql<{ readonly draft_id: string; readonly tasks: string }>`
-    SELECT draft_id, tasks FROM lan_group_drafts
+  const hasHost =
+    (yield* sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'lan_group_groups'`)
+      .length > 0;
+  const owners = new Map(
+    (hasHost
+      ? yield* sql<{
+          group_id: string;
+          owner_member_id: string;
+        }>`SELECT group_id, owner_member_id FROM lan_group_groups`
+      : []
+    ).map((group) => [group.group_id, group.owner_member_id]),
+  );
+  const rows = yield* sql<{
+    readonly group_id: string;
+    readonly requested_by: string;
+    readonly draft_id: string;
+    readonly tasks: string;
+  }>`
+    SELECT group_id, requested_by, draft_id, tasks FROM lan_group_drafts
   `;
   for (const row of rows) {
     const old = yield* decodeOldDraftTasks(row.tasks);
     const work = old.filter((task) => task.kind !== "review");
     const refs = new Set(work.map((task) => task.ref));
-    const tasks = work.map(({ kind: _kind, reviews: _reviews, ...task }) => ({
-      ...task,
-      review: { mode: "with-parent" },
-      subRequirement: null,
-      waitsOn: (Array.isArray(task.waitsOn) ? task.waitsOn : []).filter((ref) => refs.has(ref)),
-    }));
+    const reviews = old.filter((entry) => entry.kind === "review" && Array.isArray(entry.reviews));
+    const reviewed = new Map(reviews.map((entry) => [entry.ref, entry.reviews as unknown[]]));
+    const tasks = work.map(({ kind: _kind, reviews: _reviews, ...task }) => {
+      const reviewRow = reviews.findLast((entry) => reviewed.get(entry.ref)?.includes(task.ref));
+      const named = reviewRow?.assignee;
+      const isAssignee = Schema.is(LanGroupAssignee);
+      const doer = isAssignee(task.assignee) ? lanGroupAssigneeKey(task.assignee) : null;
+      const candidates = [
+        named,
+        { type: "member", memberId: row.requested_by },
+        { type: "member", memberId: owners.get(row.group_id) },
+        { type: "group-ai" },
+      ];
+      const reviewer = candidates
+        .filter(isAssignee)
+        .find((who) => lanGroupAssigneeKey(who) !== doer);
+      const extra = Array.isArray(reviewRow?.waitsOn)
+        ? reviewRow.waitsOn.filter((ref) => !reviewed.get(reviewRow.ref)?.includes(ref))
+        : [];
+      const waits = [...(Array.isArray(task.waitsOn) ? task.waitsOn : []), ...extra];
+      return {
+        ...task,
+        review: { mode: "reviewer", reviewer },
+        subRequirement: null,
+        waitsOn: [
+          ...new Set(
+            waits
+              .flatMap((ref) => reviewed.get(ref) ?? [ref])
+              .filter((ref) => refs.has(ref) && ref !== task.ref),
+          ),
+        ],
+      };
+    });
     yield* sql`
       UPDATE lan_group_drafts SET tasks = ${yield* encodeDraftTasks(tasks)}
       WHERE draft_id = ${row.draft_id}

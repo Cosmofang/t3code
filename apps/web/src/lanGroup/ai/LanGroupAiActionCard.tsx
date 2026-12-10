@@ -79,7 +79,9 @@ export function LanGroupAiActionCard({
           ? gt("「{title}」 moved out to stand alone", line)
           : gt("「{title}」 moved under 「{to}」", { title: line.title, to: line.to });
       case "reorder":
-        return gt("「{title}」 moved in the list", line);
+        return line.after === null
+          ? gt("Move “{title}” to the beginning", { title: line.title })
+          : gt("Place “{title}” after “{after}”", { title: line.title, after: line.after });
       case "waits":
         return line.on.length === 0
           ? gt("「{title}」 no longer waits for anything", line)
@@ -123,10 +125,43 @@ export function LanGroupAiActionCard({
   const me = snapshot.me;
   const deciding = action.status === "pending" && action.deciders.includes(me);
   const shownOption = action.applied?.option ?? 0;
-  const lines = (option: number) => (
+  const remainingLabel = (line: ActionLine) => {
+    switch (line.kind) {
+      case "rename":
+        return gt("Rename");
+      case "details":
+        return gt("Details");
+      case "criteria":
+        return gt("Acceptance criteria");
+      case "assignee":
+        return gt("Assignee");
+      case "reviewer":
+      case "review":
+        return gt("Review");
+      case "move":
+        return gt("Move");
+      case "reorder":
+        return gt("Display order");
+      case "waits":
+        return gt("What waits for what");
+      case "archive":
+        return gt("Archive");
+      case "restore":
+        return gt("Restore");
+      case "retry":
+        return gt("Retry");
+      case "doc-add":
+      case "doc-remove":
+        return gt("Documents");
+      default:
+        return gt("Change");
+    }
+  };
+  const lines = (option: number, part: "applied" | "remaining" = "applied") => (
     <ul className="flex flex-col gap-0.5 text-sm text-foreground">
-      {actionLines(action, option, snapshot).map((line) => {
-        const text = describe(line);
+      {actionLines(action, option, snapshot, part).map((line) => {
+        const text =
+          part === "remaining" ? `${line.title} · ${remainingLabel(line)}` : describe(line);
         return <li key={text}>{text}</li>;
       })}
     </ul>
@@ -142,7 +177,9 @@ export function LanGroupAiActionCard({
             ? gt("Not done")
             : null;
   const canUndo =
-    action.status === "applied" && action.applied?.by === me && action.applied.undo !== null;
+    action.status === "applied" &&
+    action.applied?.by === me &&
+    (action.applied.undo?.length ?? 0) > 0;
   const cancel = () => void send({ type: "ai-action.cancel", actionId: action.id });
   const apply = (option: number) =>
     void send({ type: "ai-action.apply", actionId: action.id, option });
@@ -161,7 +198,29 @@ export function LanGroupAiActionCard({
               : gt("Do this? Nothing changes until it is confirmed.")}
         </p>
       ) : null}
-      {action.kind === "choose" && action.status === "pending" ? null : lines(shownOption)}
+      {action.kind === "choose" && action.status === "pending" ? (
+        <div>
+          <p>
+            <T>Display order</T>
+          </p>
+          {lines(0)}
+          <p>
+            <T>What waits for what</T>
+          </p>
+          {lines(1)}
+        </div>
+      ) : (
+        lines(shownOption)
+      )}
+      {(action.applied?.ran ?? (action.status === "failed" ? 0 : Infinity)) <
+      (action.options[shownOption]?.operations.length ?? 0) ? (
+        <div>
+          <p>
+            <T>Not executed</T>
+          </p>
+          {lines(shownOption, "remaining")}
+        </div>
+      ) : null}
       {status === null ? null : <p className="text-xs text-muted-foreground">{status}</p>}
       {action.problem === null ? null : (
         <p className="text-xs text-warning-foreground">{action.problem}</p>

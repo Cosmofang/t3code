@@ -80,7 +80,11 @@ export function LanGroupDraftCard({
   ) => {
     setSending(true);
     try {
-      await sendLanGroupCommand(groupId, { ...command, draftId: draft.id });
+      await sendLanGroupCommand(groupId, {
+        ...command,
+        draftId: draft.id,
+        ...(command.type === "draft.discard" ? {} : { expectedVersion: draft.version ?? 0 }),
+      });
     } catch (error) {
       toastManager.add({
         type: "error",

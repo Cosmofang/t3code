@@ -173,6 +173,18 @@ it("says what each operation of a group AI card changes, by the names the card s
     createdAt: tests.updatedAt,
     updatedAt: tests.updatedAt,
   } as unknown as LanGroupAiAction;
+  const partial = {
+    ...action,
+    applied: { option: 0, by: snapshot.me, at: tests.updatedAt, ran: 1, undo: null },
+  };
+  expect(actionLines(partial, 0, snapshot).map((line) => line.kind)).toEqual([
+    "rename",
+    "assignee",
+  ]);
+  expect(actionLines(partial, 0, snapshot, "remaining").map((line) => line.kind)).toEqual([
+    "waits",
+    "archive",
+  ]);
   expect(actionLines(action, 0, snapshot)).toEqual([
     { kind: "rename", title: "补导出测试", to: "补导出测试和导入测试" },
     { kind: "assignee", title: "补导出测试", who: { type: "group-ai" } },

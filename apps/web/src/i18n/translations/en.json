@@ -14167,7 +14167,6 @@
   "57670b2221622d5d": "「{title}」: review set to {review}",
   "a36b1e646471bf3b": "「{title}」 moved out to stand alone",
   "5de8079e9266f5d6": "「{title}」 moved under 「{to}」",
-  "5249ff866bdab1be": "「{title}」 moved in the list",
   "4b498d30e2100a28": "「{title}」 no longer waits for anything",
   "9ac2eefb79d5e1f0": "「{title}」 now waits for {on}",
   "49b7ce38751d88bc": "「{title}」 archived",
@@ -14218,5 +14217,16 @@
     "–",
     { "i": 2, "k": "_gt_value_2", "v": "v" }
   ],
-  "2c49fc946a050770": "Change a name by clicking it, or reply like “give task 1 to Dongfeng”."
+  "2c49fc946a050770": "Change a name by clicking it, or reply like “give task 1 to Dongfeng”.",
+  "88be504ed0475a59": "Move “{title}” to the beginning",
+  "41281ffe12e2303c": "Place “{title}” after “{after}”",
+  "e08c37434e7fbfbf": "Acceptance criteria",
+  "e15c1a5064076784": "Assignee",
+  "4cd3a0ae6907eec5": "Review",
+  "9f122f4c410241c0": "Move",
+  "9e60df72e366e64b": "Display order",
+  "95e8576909cf41a8": "What waits for what",
+  "60054d664d9448da": "Documents",
+  "8f2982a9adaab5d8": "Change",
+  "6c71e27742212840": "Not executed"
 }

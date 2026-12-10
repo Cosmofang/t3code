@@ -1376,6 +1376,23 @@ it.live("the group AI changes the board as whoever asked it, and asks 张三 for
         return task.title === "写导出和导入说明";
       });
 
+      const append = yield* ask(host, "@群AI 追加验收条件", {
+        type: "task.update",
+        taskId: docs,
+        appendAcceptanceCriteria: ["keep"],
+      });
+      yield* cardFor(append.messageId, "append receipt");
+      const appendAgain = yield* ask(host, "@群AI 再加一条", {
+        type: "task.update",
+        taskId: docs,
+        appendAcceptanceCriteria: ["new"],
+      });
+      yield* cardFor(appendAgain.messageId, "second append receipt");
+      expect(taskIn(yield* viewOf(host, groupId), docs).acceptanceCriteria).toEqual([
+        "keep",
+        "new",
+      ]);
+
       // 张三's own plain edit is made at once, and undone on his click.
       const own = yield* ask(host, "@群AI 写导出说明加一句给财务看", {
         type: "task.update",
@@ -1383,6 +1400,8 @@ it.live("the group AI changes the board as whoever asked it, and asks 张三 for
         details: "给财务看",
       });
       const receipt = yield* cardFor(own.messageId, "the receipt");
+      const cached = yield* viewOf(member, groupId);
+      expect(cached.aiActions?.some((action) => action.id === proposal.id)).toBe(true);
       expect([receipt.kind, receipt.status]).toEqual(["applied", "applied"]);
       expect(taskIn(yield* viewOf(host, groupId), docs).details).toBe("给财务看");
       yield* send(host, groupId, { type: "ai-action.undo", actionId: receipt.id });

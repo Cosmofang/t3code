@@ -1,6 +1,6 @@
 import type {
   LanGroupAiActionItem,
-  LanGroupAiOperation,
+  LanGroupStoredAiOperation as LanGroupAiOperation,
   LanGroupBoardIndex,
   LanGroupCommandResult,
   LanGroupDocLinkTarget,
@@ -12,7 +12,7 @@ import type {
 import { canEditRequirement, canEditTask } from "../board/rules.ts";
 
 /** What an operation changes: the requirement or task, or for a new one what it goes under. */
-function operationTarget(operation: LanGroupAiOperation): LanGroupDocLinkTarget | null {
+export function operationTarget(operation: LanGroupAiOperation): LanGroupDocLinkTarget | null {
   switch (operation.type) {
     case "requirement.create":
       return operation.parentId === null
@@ -72,10 +72,24 @@ export function mayRun(
     ) {
       return true;
     }
+    if (
+      operation.type === "task.move" &&
+      operation.requirementId !== null &&
+      operation.requirementId !== task.requirementId
+    ) {
+      const destination = index.requirements.get(operation.requirementId);
+      if (!destination || !canEditRequirement(destination, member, index)) return false;
+    }
     return canEditTask(task, member, index);
   }
   const requirement = index.requirements.get(target.requirementId);
-  return requirement !== undefined && canEditRequirement(requirement, member, index);
+  if (!requirement) return false;
+  if (operation.type === "requirement.reorder") {
+    if (requirement.parentId === null) return true;
+    const parent = index.requirements.get(requirement.parentId);
+    return parent !== undefined && canEditRequirement(parent, member, index);
+  }
+  return canEditRequirement(requirement, member, index);
 }
 
 /** The item right before this one among its siblings, for putting it back after a reorder. */
@@ -96,6 +110,7 @@ export function inverseOf(
   operation: LanGroupAiOperation,
   before: LanGroupBoardIndex,
   result: LanGroupCommandResult,
+  after?: LanGroupBoardIndex,
 ): ReadonlyArray<LanGroupAiOperation> | null {
   const one = (inverse: LanGroupAiOperation | null) => (inverse === null ? null : [inverse]);
   const task = (taskId: LanGroupTaskId) => before.tasks.get(taskId) ?? null;
@@ -113,7 +128,14 @@ export function inverseOf(
       );
     }
     case "docLink.add": {
-      const docLinkId = result.docLinkId;
+      const target = operation.target;
+      const links = (index: LanGroupBoardIndex) =>
+        target.type === "task"
+          ? index.tasks.get(target.taskId)?.docLinks
+          : index.requirements.get(target.requirementId)?.docLinks;
+      const existing = new Set(links(before)?.map((link) => link.id));
+      const docLinkId =
+        result.docLinkId ?? (after && links(after)?.find((link) => !existing.has(link.id))?.id);
       return one(
         docLinkId === undefined
           ? null
@@ -142,10 +164,12 @@ export function inverseOf(
     case "task.delete":
       return one({ type: "task.restore", taskId: operation.taskId });
     case "task.restore":
+      if (task(operation.taskId)?.archivedAt == null) return [];
       return one({ type: "task.delete", taskId: operation.taskId });
     case "requirement.archive":
       return one({ type: "requirement.restore", requirementId: operation.requirementId });
     case "requirement.restore":
+      if (requirement(operation.requirementId)?.archivedAt == null) return [];
       return one({ type: "requirement.archive", requirementId: operation.requirementId });
     case "task.update": {
       const was = task(operation.taskId);
@@ -157,7 +181,8 @@ export function inverseOf(
               taskId: was.id,
               ...(operation.title === undefined ? {} : { title: was.title }),
               ...(operation.details === undefined ? {} : { details: was.details }),
-              ...(operation.acceptanceCriteria === undefined
+              ...(operation.acceptanceCriteria === undefined &&
+              operation.appendAcceptanceCriteria === undefined
                 ? {}
                 : { acceptanceCriteria: was.acceptanceCriteria }),
               ...(operation.assignee === undefined ? {} : { assignee: was.assignee }),
@@ -166,11 +191,20 @@ export function inverseOf(
     }
     case "task.move": {
       const was = task(operation.taskId);
-      return one(
-        was === null
-          ? null
-          : { type: "task.move", taskId: was.id, requirementId: was.requirementId },
+      if (was === null) return null;
+      if (was.requirementId === operation.requirementId) return [];
+      const siblings = [...before.tasks.values()].filter(
+        (other) => other.requirementId === was.requirementId && other.archivedAt == null,
       );
+      return [
+        { type: "task.move", taskId: was.id, requirementId: was.requirementId },
+        { type: "task.setReview", taskId: was.id, review: was.review },
+        {
+          type: "task.reorder",
+          taskId: was.id,
+          afterId: previousSibling(siblings, was.id)?.id ?? null,
+        },
+      ];
     }
     case "task.reorder": {
       const was = task(operation.taskId);

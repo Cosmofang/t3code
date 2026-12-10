@@ -236,7 +236,6 @@ export type ActionLine =
       readonly kind:
         | "details"
         | "criteria"
-        | "reorder"
         | "archive"
         | "restore"
         | "retry"
@@ -249,6 +248,7 @@ export type ActionLine =
       readonly title: string;
       readonly who: LanGroupAssignee;
     }
+  | { readonly kind: "reorder"; readonly title: string; readonly after: string | null }
   | { readonly kind: "move"; readonly title: string; readonly to: string | null }
   | { readonly kind: "waits"; readonly title: string; readonly on: ReadonlyArray<string> }
   | { readonly kind: "review"; readonly title: string; readonly review: LanGroupTaskReview }
@@ -260,6 +260,7 @@ export function actionLines(
   action: LanGroupAiAction,
   option: number,
   snapshot: LanGroupSnapshot,
+  part: "applied" | "remaining" = "applied",
 ): ReadonlyArray<ActionLine> {
   const named = (target: LanGroupDocLinkTarget) => {
     const item = action.items.find((entry) =>
@@ -276,7 +277,10 @@ export function actionLines(
   const task = (taskId: LanGroupTaskId) => named({ type: "task", taskId });
   const requirement = (requirementId: LanGroupRequirementId) =>
     named({ type: "requirement", requirementId });
-  return (action.options[option]?.operations ?? []).flatMap((operation): Array<ActionLine> => {
+  const all = action.options[option]?.operations ?? [];
+  const ran = action.applied?.ran ?? (action.status === "failed" ? 0 : all.length);
+  const shown = part === "remaining" ? all.slice(ran) : all.slice(0, ran);
+  return shown.flatMap((operation): Array<ActionLine> => {
     switch (operation.type) {
       case "task.update": {
         const title = task(operation.taskId);
@@ -285,7 +289,8 @@ export function actionLines(
             ? []
             : [{ kind: "rename" as const, title, to: operation.title }]),
           ...(operation.details === undefined ? [] : [{ kind: "details" as const, title }]),
-          ...(operation.acceptanceCriteria === undefined
+          ...(operation.acceptanceCriteria === undefined &&
+          operation.appendAcceptanceCriteria === undefined
             ? []
             : [{ kind: "criteria" as const, title }]),
           ...(operation.assignee === undefined
@@ -302,7 +307,13 @@ export function actionLines(
           },
         ];
       case "task.reorder":
-        return [{ kind: "reorder", title: task(operation.taskId) }];
+        return [
+          {
+            kind: "reorder",
+            title: task(operation.taskId),
+            after: operation.afterId === null ? null : task(operation.afterId),
+          },
+        ];
       case "task.setWaitsOn":
         return [{ kind: "waits", title: task(operation.taskId), on: operation.waitsOn.map(task) }];
       case "task.setReview":
@@ -335,7 +346,13 @@ export function actionLines(
         ];
       }
       case "requirement.reorder":
-        return [{ kind: "reorder", title: requirement(operation.requirementId) }];
+        return [
+          {
+            kind: "reorder",
+            title: requirement(operation.requirementId),
+            after: operation.afterId === null ? null : requirement(operation.afterId),
+          },
+        ];
       case "requirement.archive":
         return [{ kind: "archive", title: requirement(operation.requirementId) }];
       case "requirement.restore":

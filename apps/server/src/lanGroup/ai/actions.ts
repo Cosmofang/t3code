@@ -1,7 +1,7 @@
 import {
   LanGroupAiAction,
   LanGroupAiActionId,
-  type LanGroupAiOperation,
+  LanGroupAiOperation,
   lanGroupBoardIndex,
   type LanGroupCommandResult,
   LanGroupError,
@@ -15,7 +15,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { type LanGroupAiActionCommand, LanGroupAiActions } from "../ports/LanGroupAi.ts";
-import { LanGroupBoard } from "../ports/LanGroupBoard.ts";
+import { BoardCommandReceipt, LanGroupBoard } from "../ports/LanGroupBoard.ts";
 import { LanGroupBus } from "../ports/LanGroupBus.ts";
 import { LanGroupUplink } from "../ports/LanGroupUplink.ts";
 import { ensureLanGroupAiSchema } from "./aiSchema.ts";
@@ -25,6 +25,7 @@ import {
   itemsOf,
   mayRun,
   needsConfirmation,
+  operationTarget,
   targetKey,
 } from "./operations.ts";
 
@@ -86,7 +87,7 @@ export const makeAiActions = Effect.gen(function* () {
     return yield* readAction(rows[0].action).pipe(Effect.orDie);
   });
 
-  const save = Effect.fn("LanGroupAiActions.save")(function* (
+  const persist = Effect.fn("LanGroupAiActions.persist")(function* (
     groupId: LanGroupId,
     action: LanGroupAiAction,
   ) {
@@ -97,39 +98,15 @@ export const makeAiActions = Effect.gen(function* () {
       ON CONFLICT (group_id, action_id) DO UPDATE SET
         action = excluded.action, status = excluded.status, updated_at = excluded.updated_at
     `;
-    yield* bus.publish(groupId, { type: "ai-action.upserted", action });
     return action;
   });
-
-  /**
-   * Runs operations one by one as the member, stopping at the first the board refuses. Each
-   * request id comes from the card, so a repeated click finds the first result.
-   */
-  const run = Effect.fn("LanGroupAiActions.run")(function* (
+  const save = Effect.fn("LanGroupAiActions.save")(function* (
     groupId: LanGroupId,
-    memberId: LanGroupMemberId,
-    requestPrefix: string,
-    operations: ReadonlyArray<LanGroupAiOperation>,
+    action: LanGroupAiAction,
   ) {
-    const undo: Array<LanGroupAiOperation> = [];
-    let undoable = true;
-    let ran = 0;
-    let failure: LanGroupError | null = null;
-    for (const [at, operation] of operations.entries()) {
-      const before = yield* boardIndex(groupId);
-      const done = yield* uplink
-        .sendAs(groupId, memberId, `${requestPrefix}:${at}`, operation)
-        .pipe(Effect.result);
-      if (done._tag === "Failure") {
-        failure = done.failure;
-        break;
-      }
-      ran += 1;
-      const inverse = inverseOf(operation, before, done.success);
-      if (inverse === null) undoable = false;
-      else undo.unshift(...inverse);
-    }
-    return { ran, failure, undo: undoable ? undo : null };
+    yield* persist(groupId, action);
+    yield* bus.publish(groupId, { type: "ai-action.upserted", action });
+    return action;
   });
 
   /** Runs one of a card's options as `memberId` and writes down how it went. */
@@ -140,37 +117,86 @@ export const makeAiActions = Effect.gen(function* () {
     memberId: LanGroupMemberId,
   ) {
     const operations = action.options[option]?.operations ?? [];
-    const outcome = yield* run(groupId, memberId, `ai-action:${action.id}:${option}`, operations);
-    const at = yield* now;
-    if (outcome.ran === 0) {
-      return {
-        action: yield* save(groupId, {
-          ...action,
-          status: "failed",
-          problem: outcome.failure?.message ?? null,
-          updatedAt: at,
-        }),
-        failure: outcome.failure,
-      };
+    if (
+      !operations.every(Schema.is(LanGroupAiOperation)) ||
+      (action.kind === "choose" &&
+        (action.options.length !== 2 ||
+          !action.options.every(
+            (choice, index) =>
+              choice.operations.length > 0 &&
+              choice.choice === (index === 0 ? "display-order" : "waits-on") &&
+              choice.operations.every((op) =>
+                index === 0
+                  ? op.type === "requirement.reorder" || op.type === "task.reorder"
+                  : op.type === "task.setWaitsOn",
+              ),
+          )))
+    ) {
+      return yield* refuse("invalid", "Ask the group AI for a new card.");
     }
-    const after = yield* boardIndex(groupId);
-    // Stamped as they are now, so an undo can tell whether someone changed them since; named as
-    // they were, so the card says what was renamed.
-    const named = new Map(action.items.map((item) => [targetKey(item.target), item.title]));
-    const items = itemsOf([...operations, ...(outcome.undo ?? [])], after).map((item) => ({
-      ...item,
-      title: named.get(targetKey(item.target)) ?? item.title,
-    }));
+    let current = action;
+    let failure: LanGroupError | null = null;
+    for (let step = current.applied?.ran ?? 0; step < operations.length; step++) {
+      const operation = operations[step]!;
+      const requestId = `ai-action:${action.id}:${option}:${step}`;
+      const at = yield* now;
+      const done = yield* uplink.sendAs(groupId, memberId, requestId, operation).pipe(
+        Effect.provideService(BoardCommandReceipt, {
+          requestId,
+          record: Effect.fn("LanGroupAiActions.recordStep")(function* (before, after) {
+            const moved = changedItems(current.items, before);
+            if (moved.length)
+              return yield* refuse(
+                "conflict",
+                `Changed since this card was made: ${titles(moved)}.`,
+              );
+            const items = current.items.map((item) => {
+              const entity =
+                item.target.type === "task"
+                  ? after.tasks.get(item.target.taskId)
+                  : after.requirements.get(item.target.requirementId);
+              return entity ? { ...item, updatedAt: entity.updatedAt } : item;
+            });
+            const inverse = inverseOf(operation, before, {}, after);
+            const undo =
+              inverse === null || current.applied?.undo === null
+                ? null
+                : [...inverse, ...(current.applied?.undo ?? [])];
+            current = yield* persist(groupId, {
+              ...current,
+              items,
+              applied: { option, by: memberId, at, ran: step + 1, undo },
+              updatedAt: at,
+            });
+          }),
+        }),
+        Effect.result,
+      );
+      if (done._tag === "Failure") {
+        failure = done.failure;
+        current = yield* get(groupId, action.id);
+        break;
+      }
+    }
+    const ran = current.applied?.ran ?? 0;
+    const touched = new Set(
+      operations.slice(0, ran).flatMap((op) => {
+        const target = operationTarget(op);
+        return target ? [targetKey(target)] : [];
+      }),
+    );
     return {
       action: yield* save(groupId, {
-        ...action,
-        status: "applied",
-        applied: { option, by: memberId, at, ran: outcome.ran, undo: outcome.undo },
-        items,
-        problem: outcome.failure?.message ?? null,
-        updatedAt: at,
+        ...current,
+        status: ran === 0 ? "failed" : "applied",
+        items:
+          ran === 0
+            ? current.items
+            : current.items.filter((item) => touched.has(targetKey(item.target))),
+        problem: failure?.message ?? null,
+        updatedAt: yield* now,
       }),
-      failure: null,
+      failure: ran === 0 ? failure : null,
     };
   });
 
@@ -279,8 +305,16 @@ export const makeAiActions = Effect.gen(function* () {
     if (action.options[command.option] === undefined) {
       return yield* refuse("invalid", "That card has no such choice.");
     }
+    if (
+      action.applied &&
+      (action.applied.by !== memberId || action.applied.option !== command.option)
+    )
+      return yield* refuse(
+        "conflict",
+        "Continue with the person and option that started this card.",
+      );
     const moved = changedItems(action.items, yield* boardIndex(groupId));
-    if (moved.length > 0) {
+    if (moved.length > 0 && !action.applied) {
       yield* save(groupId, {
         ...action,
         status: "stale",
@@ -301,6 +335,8 @@ export const makeAiActions = Effect.gen(function* () {
   ) {
     const action = yield* get(groupId, actionId);
     if (action.status === "cancelled") return {};
+    if (action.status === "pending" && action.applied)
+      return yield* refuse("conflict", "Part of this card has already run.");
     if (action.status !== "pending") return yield* refuse("conflict", "This card was settled.");
     if (!action.deciders.includes(memberId) && action.requestedBy !== memberId) {
       return yield* refuse("forbidden", "Only the person who asked the group AI can do that.");
@@ -331,14 +367,23 @@ export const makeAiActions = Effect.gen(function* () {
         `Changed by someone since: ${titles(moved)}. Undoing puts back what was there before the group AI's change.`,
       );
     }
-    const outcome = yield* run(groupId, memberId, `ai-action:${action.id}:undo`, applied.undo);
+    let failure: LanGroupError | null = null;
+    for (const [index, operation] of applied.undo.entries()) {
+      const done = yield* uplink
+        .sendAs(groupId, memberId, `ai-action:${action.id}:undo:${index}`, operation)
+        .pipe(Effect.result);
+      if (done._tag === "Failure") {
+        failure = done.failure;
+        break;
+      }
+    }
     yield* save(groupId, {
       ...action,
-      status: outcome.failure === null ? "undone" : "applied",
-      problem: outcome.failure?.message ?? action.problem,
+      status: failure === null ? "undone" : "applied",
+      problem: failure?.message ?? action.problem,
       updatedAt: yield* now,
     });
-    if (outcome.failure !== null) return yield* outcome.failure;
+    if (failure !== null) return yield* failure;
     return {};
   });
 

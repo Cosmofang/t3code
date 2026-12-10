@@ -1,3 +1,5 @@
+import { inverseOf, mayRun } from "./operations.ts";
+import { lanGroupBoardIndex } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import type {
   LanGroupAttachmentId,
@@ -222,6 +224,25 @@ it("reads the model's JSON answer: board operations only, and the order question
     taskId: "task-1",
     assignee: { type: "member", memberId: LISI },
   };
+  for (const operation of [
+    { type: "task.create", title: "New", details: "", acceptanceCriteria: [], waitsOn: [] },
+    { type: "requirement.create", parentId: null, title: "New", details: "" },
+  ]) {
+    assert.deepEqual(
+      parseChatAnswer(JSON.stringify({ operations: [operation] }), members).operations,
+      [],
+    );
+  }
+  assert.deepEqual(
+    parseChatAnswer(
+      JSON.stringify({
+        draft: { title: "Plan", tasks: [{ title: "Work" }] },
+        operations: [update],
+      }),
+      members,
+    ).operations,
+    [],
+  );
   const edits = parseChatAnswer(
     JSON.stringify({
       reply: "改好了",
@@ -239,6 +260,17 @@ it("reads the model's JSON answer: board operations only, and the order question
 
   const reorder = { type: "task.reorder", taskId: "task-2", afterId: null };
   const waits = { type: "task.setWaitsOn", taskId: "task-2", waitsOn: ["task-1"] };
+  for (const extra of [update, { type: "invalid" }]) {
+    const mixed = parseChatAnswer(
+      JSON.stringify({
+        orderQuestion: { displayOrder: [reorder, extra], waitsOn: [waits] },
+        operations: [update],
+      }),
+      members,
+    );
+    assert.isNull(mixed.orderQuestion);
+    assert.deepEqual(mixed.operations, []);
+  }
   const unclear = parseChatAnswer(
     JSON.stringify({
       reply: "是改显示顺序，还是改先后？",
@@ -363,6 +395,35 @@ const task = (id: string, extra: Partial<LanGroupTask>): LanGroupTask => ({
   updatedAt: "2026-12-04T01:00:00.000Z",
   completedAt: null,
   ...extra,
+});
+
+it("includes the round and relevant task details within a shared prompt budget", () => {
+  const prompt = promptFor({
+    message: said("update target", 5),
+    tasks: [
+      task("target", {
+        round: 3,
+        details: "target detail",
+        acceptanceCriteria: ["keep this criterion"],
+      }),
+      task("unrelated", { details: "unrelated detail" }),
+    ],
+    docs: [
+      {
+        title: "big",
+        url: "https://example.invalid",
+        ok: true,
+        truncated: false,
+        content: "x".repeat(220_000),
+      },
+    ],
+  });
+  assert.include(prompt, "target detail");
+  assert.include(prompt, "keep this criterion");
+  assert.notInclude(prompt, "unrelated detail");
+  assert.include(prompt, "round 3");
+  assert.isAtMost(prompt.length, 200_000);
+  assert.include(prompt, "</request>");
 });
 
 it("shows every task's status from the shared rules: who it waits on, why it is stuck, since when", () => {
@@ -657,4 +718,42 @@ it("asks a review job for a verdict on the delivered work, not for changes", () 
   const again = nextRoundPrompt({ ...review, round: 1, roundKind: "returned" }, review.task);
   assert.include(again, "was fixed. Review it again.");
   assert.include(again, "`lan_group_review_verdict`");
+});
+
+it("undoes only a real restore and puts moved work back with its order and review", () => {
+  const a = task("a", {});
+  const b = task("b", { order: 1, requestedBy: LISI });
+  const req = {
+    id: "req",
+    ownerId: OWNER,
+    parentId: null,
+    requestedBy: OWNER,
+  } as LanGroupRequirement;
+  const index = lanGroupBoardIndex({ tasks: [a, b], requirements: [req] });
+  assert.deepEqual(inverseOf({ type: "task.restore", taskId: b.id }, index, {}), []);
+  assert.deepEqual(
+    inverseOf({ type: "task.move", taskId: b.id, requirementId: req.id }, index, {}),
+    [
+      { type: "task.move", taskId: b.id, requirementId: null },
+      { type: "task.setReview", taskId: b.id, review: b.review },
+      { type: "task.reorder", taskId: b.id, afterId: a.id },
+    ],
+  );
+});
+it("checks the destination owner for moves and allows members to reorder top requirements", () => {
+  const mine = task("mine", { requestedBy: LISI });
+  const req = {
+    id: "req",
+    ownerId: OWNER,
+    parentId: null,
+    requestedBy: OWNER,
+  } as LanGroupRequirement;
+  const index = lanGroupBoardIndex({ tasks: [mine], requirements: [req] });
+  const member = { memberId: LISI, isOwner: false };
+  assert.isFalse(
+    mayRun({ type: "task.move", taskId: mine.id, requirementId: req.id }, member, index),
+  );
+  assert.isTrue(
+    mayRun({ type: "requirement.reorder", requirementId: req.id, afterId: null }, member, index),
+  );
 });

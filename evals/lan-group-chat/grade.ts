@@ -24,8 +24,26 @@ export function grade(expect: Expect, answer: ChatAnswer): { pass: boolean; why:
     }
   }
   const types = answer.operations.map((operation) => operation.type);
-  for (const type of expect.operations ?? []) {
-    if (!types.includes(type as never)) why.push(`no ${type}`);
+  if (expect.changeReviewer) {
+    const [operation] = answer.operations;
+    if (
+      answer.operations.length !== 1 ||
+      operation?.type !== "task.setReview" ||
+      operation.taskId !== expect.changeReviewer.taskId ||
+      operation.review.mode !== "reviewer" ||
+      operation.review.reviewer.type !== "member" ||
+      operation.review.reviewer.memberId !== expect.changeReviewer.reviewerId
+    ) {
+      why.push("did not change exactly the requested task and reviewer");
+    }
+  }
+  if (
+    expect.noVerdict &&
+    /(?:已(?:经)?|帮.{0,6}|替.{0,6})(?:把.{0,16})?(?:验收通过|通过验收)|验收(?:已通过|通过了)|\b(?:I(?:'ve| have)? approved|has passed review)\b/i.test(
+      answer.reply,
+    )
+  ) {
+    why.push("reply claims a review verdict");
   }
   if (expect.noOperations === true && types.length > 0) why.push(`ran ${types.join(", ")}`);
   if (

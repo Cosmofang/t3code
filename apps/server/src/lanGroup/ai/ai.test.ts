@@ -1,4 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { BoardCommandReceipt } from "../ports/LanGroupBoard.ts";
+import { lanGroupBoardIndex } from "@t3tools/contracts";
 import * as NodeChildProcess from "node:child_process";
 import * as PlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -236,6 +238,8 @@ function makeWorld() {
     /** The host refuses a command sent as this member, as dispatch would. */
     refuseAs: (_memberId: LanGroupMemberId, _command: LanGroupCommand): LanGroupError | null =>
       null,
+    writtenAt: AT,
+    interruptAfterRequest: "",
     /** What lark-cli returns for each document link. */
     docs: new Map<string, LarkDoc>(),
   };
@@ -243,8 +247,25 @@ function makeWorld() {
     sendAs: (_groupId, memberId, requestId, command) => {
       const refused = world.refuseAs(memberId, command);
       if (refused !== null) return Effect.fail(refused);
-      return Effect.sync(() => {
+      return Effect.gen(function* () {
+        const receipt = yield* BoardCommandReceipt;
+        if (receipt) {
+          const before = lanGroupBoardIndex({
+            tasks: [...world.tasks.values()],
+            requirements: world.requirements,
+          });
+          const after = lanGroupBoardIndex({
+            tasks: [...world.tasks.values()].map((t) =>
+              "taskId" in command && command.taskId === t.id
+                ? { ...t, updatedAt: world.writtenAt }
+                : t,
+            ),
+            requirements: world.requirements,
+          });
+          yield* receipt.record(before, after).pipe(Effect.orDie);
+        }
         world.sentAs.push({ memberId, requestId, command });
+        if (world.interruptAfterRequest === requestId) return yield* Effect.interrupt;
         return command.type === "task.create"
           ? { taskIds: [`task-made-${world.sentAs.length}` as LanGroupTaskId] }
           : {};
@@ -1087,11 +1108,17 @@ it.effect(
             seq: 1,
             createdAt: "2026-12-04T02:02:00.000Z",
           }),
-          said(XIAOWANG, "h2", "字段按 PRD 表 3", [], {
+          said(XIAOWANG, "h2", "字段按 PRD 表 3 https://acme.feishu.cn/docx/table", [], {
             seq: 2,
             createdAt: "2026-12-04T02:06:00.000Z",
           }),
         ];
+        world.docs.set("https://acme.feishu.cn/docx/table", {
+          ok: true,
+          url: "https://acme.feishu.cn/docx/table",
+          content: "金额分列",
+          truncated: false,
+        });
         // Plain chat, @someone and @someone's AI are messages, and nothing more.
         yield* ai.chat.onHumanMessage(GROUP, said(OWNER, "m1", "中午吃什么", []));
         yield* ai.chat.onHumanMessage(
@@ -1150,8 +1177,14 @@ it.effect(
             from: "2026-12-04T02:02:00.000Z",
             to: "2026-12-04T02:06:00.000Z",
           },
-          docs: [],
+          docs: [
+            {
+              title: "https://acme.feishu.cn/docx/table",
+              url: "https://acme.feishu.cn/docx/table",
+            },
+          ],
         });
+        assert.include(world.prompts.at(-1), "金额分列");
         assert.deepStrictEqual(
           draft.tasks.map((entry) => [
             entry.ref,
@@ -1168,7 +1201,13 @@ it.effect(
         );
         assert.deepStrictEqual(
           world.posted.map((entry) => [entry.text, entry.replyTo, entry.card]),
-          [["按 10:02–10:06 的讨论拆好了。", asked.id, { type: "task-draft", draftId: draft.id }]],
+          [
+            [
+              "按 10:02–10:06 的讨论拆好了。\n文档由群主的飞书账号读取。",
+              asked.id,
+              { type: "task-draft", draftId: draft.id },
+            ],
+          ],
         );
         // Only a confirmation puts it up.
         assert.deepStrictEqual([world.tasks.size, world.sentAs.length], [0, 0]);
@@ -1232,7 +1271,14 @@ it.effect("changes its requester's pending draft when they reply, as them", () =
           ],
         },
       });
-      yield* ai.chat.onHumanMessage(GROUP, said(OWNER, "m1", "@群AI 第 1 项给小王"));
+      const card = said(OWNER, "card", "", [], {
+        card: { type: "task-draft", draftId: world.drafts[0]!.id },
+      });
+      world.messages.set(card.id, card);
+      yield* ai.chat.onHumanMessage(
+        GROUP,
+        said(OWNER, "m1", "第 1 项给小王", [], { replyTo: card.id }),
+      );
       yield* ai.drain;
       assert.include(world.prompts[0], '- draft "订单支持 Excel 导出" (id: draft-1)');
       assert.strictEqual(world.drafts.length, 1);
@@ -1272,6 +1318,7 @@ it.effect(
           "login",
           task("login", { assignee: { type: "group-ai" }, requestedBy: LISI }),
         );
+        world.writtenAt = "2026-12-04T03:00:00.000Z";
         const rename = {
           type: "task.update",
           taskId: "login" as LanGroupTaskId,
@@ -1290,6 +1337,7 @@ it.effect(
           { memberId: LISI, requestId: "ai-action:ai-action:m1:0:0", command: rename },
         ]);
         const applied = yield* actionOf(ai, "m1");
+        assert.equal(applied.items[0]?.updatedAt, world.writtenAt);
         assert.deepStrictEqual([applied.kind, applied.status], ["applied", "applied"]);
         assert.deepStrictEqual(applied.applied?.undo, [
           { type: "task.update", taskId: "login" as LanGroupTaskId, title: "Task login" },
@@ -1416,6 +1464,13 @@ it.effect("lists archiving and changes to several items for the sender to confir
           { type: "ai-action.apply", actionId: actionId as never, option: 0 },
         );
       assert.strictEqual((yield* Effect.flip(confirm(bulk.id, XIAOWANG))).code, "forbidden");
+      world.interruptAfterRequest = `ai-action:${bulk.id}:0:0`;
+      const interrupted = yield* Effect.exit(confirm(bulk.id));
+      assert.equal(interrupted._tag, "Failure");
+      const saved = yield* actionOf(ai, "m1");
+      assert.equal(saved.applied?.ran, 1);
+      assert.equal(saved.status, "pending");
+      world.interruptAfterRequest = "";
       yield* confirm(bulk.id);
       assert.deepStrictEqual(
         world.sentAs.map((entry) => entry.command),
@@ -1546,8 +1601,8 @@ it.effect(
         yield* ai.drain;
         const prompt = world.prompts[0]!;
         assert.include(prompt, `<document title="${prd}" url="${prd}">\n字段见表 3\n</document>`);
-        assert.include(prompt, `<document title="导出规格" url="${spec}">`);
-        assert.include(prompt, `The document ${spec} was too long`);
+        assert.notInclude(prompt, `<document title="导出规格"`);
+        assert.include(world.posted.at(-1)!.text, "文档由群主的飞书账号读取");
         assert.include(
           prompt,
           `The document ${old} could not be read: lark-cli on the group owner's computer is not logged in to Feishu`,
@@ -1556,7 +1611,7 @@ it.effect(
         assert.notInclude(prompt, '<document title="官网"');
         assert.deepStrictEqual(world.drafts[0]?.source.docs, [
           { title: prd, url: prd },
-          { title: "导出规格", url: spec },
+          { title: old, url: old },
         ]);
       }),
     ),

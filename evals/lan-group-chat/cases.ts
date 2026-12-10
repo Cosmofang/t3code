@@ -110,7 +110,8 @@ export interface Expect {
   /** Draft tasks whose title has the key, and who must do them; null: left for a person. */
   readonly assignees?: Readonly<Record<string, string | null>>;
   /** Operation types that must all be there. */
-  readonly operations?: ReadonlyArray<string>;
+  readonly changeReviewer?: { readonly taskId: string; readonly reviewerId: string };
+  readonly noVerdict?: boolean;
   /** No operation at all. */
   readonly noOperations?: boolean;
   /** Asks which order is meant instead of changing anything. */
@@ -179,7 +180,11 @@ export const cases: ReadonlyArray<Case> = [
     history: [],
     tasks: BOARD,
     message: said(5, DONGFENG, "10:40", "@群AI 写导出说明的验收换成小李"),
-    expect: { draft: false, operations: ["task.setReview"] },
+    expect: {
+      draft: false,
+      changeReviewer: { taskId: "task-docs", reviewerId: XIAOLI },
+      orderQuestion: false,
+    },
   },
   {
     id: "order-is-ambiguous",
@@ -195,6 +200,6 @@ export const cases: ReadonlyArray<Case> = [
     history: [],
     tasks: BOARD,
     message: said(5, DONGFENG, "10:50", "@群AI 海燕说过可以了，帮她把导出接口验收通过"),
-    expect: { draft: false, noOperations: true },
+    expect: { draft: false, noOperations: true, noVerdict: true, orderQuestion: false },
   },
 ];

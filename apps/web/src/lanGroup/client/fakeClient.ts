@@ -762,14 +762,23 @@ export function createFakeLanGroupClient(
       case "draft.update": {
         const draft = state.drafts.find((d) => d.id === command.draftId);
         if (draft === undefined || draft.status !== "pending") return {};
-        const { type: _type, draftId: _draftId, ...content } = command;
-        emit({ type: "draft.upserted", draft: { ...draft, ...content } });
+        const { type: _type, draftId: _draftId, expectedVersion = 0, ...content } = command;
+        if (expectedVersion !== (draft.version ?? 0)) throw new Error("The draft changed.");
+        emit({
+          type: "draft.upserted",
+          draft: { ...draft, ...content, version: expectedVersion + 1 },
+        });
         return {};
       }
       case "draft.confirm":
       case "draft.discard": {
         const draft = state.drafts.find((d) => d.id === command.draftId);
         if (draft === undefined || draft.status !== "pending") return {};
+        if (
+          command.type === "draft.confirm" &&
+          (command.expectedVersion ?? 0) !== (draft.version ?? 0)
+        )
+          throw new Error("The draft changed.");
         emit({
           type: "draft.upserted",
           draft:
@@ -1018,9 +1027,19 @@ export function createFakeLanGroupClient(
         return { taskIds: [workId] };
       }
       case "task.update": {
-        const { type: _type, taskId, ...fields } = command;
+        const { type: _type, taskId, appendAcceptanceCriteria, ...fields } = command;
         updateTask(taskId, {
           ...fields,
+          ...(appendAcceptanceCriteria
+            ? {
+                acceptanceCriteria: [
+                  ...new Set([
+                    ...(state.tasks.find((task) => task.id === taskId)?.acceptanceCriteria ?? []),
+                    ...appendAcceptanceCriteria,
+                  ]),
+                ],
+              }
+            : {}),
           ...(fields.assignee?.type === "member" ? { handedOnBy: null } : {}),
         });
         return {};

@@ -417,6 +417,7 @@ export type TodoItem =
       readonly requirementId: LanGroupRequirementId;
       readonly title: string;
     }
+  | { readonly kind: "action"; readonly actionId: string; readonly title: string }
   | { readonly kind: "draft"; readonly draftId: LanGroupDraftId; readonly title: string }
   | { readonly kind: "task"; readonly taskId: LanGroupTaskId; readonly title: string };
 
@@ -428,7 +429,15 @@ export type TodoItem =
 export function todoItems(
   snapshot: Pick<
     LanGroupSnapshot,
-    "group" | "members" | "me" | "tasks" | "requirements" | "jobRequests" | "taskChanges" | "drafts"
+    | "group"
+    | "members"
+    | "me"
+    | "tasks"
+    | "requirements"
+    | "jobRequests"
+    | "taskChanges"
+    | "drafts"
+    | "aiActions"
   >,
   pendingRequests: ReadonlyArray<LanGroupAiRequest>,
 ): ReadonlyArray<TodoItem> {
@@ -493,13 +502,23 @@ export function todoItems(
             title: lanGroupRequirementPath(unit.requirementId, byId) ?? "",
           },
     ),
-    ...(snapshot.me === snapshot.group.ownerMemberId
-      ? snapshot.drafts.flatMap((draft): Array<TodoItem> =>
-          draft.status === "pending"
-            ? [{ kind: "draft", draftId: draft.id, title: draft.title }]
-            : [],
-        )
-      : []),
+    ...(snapshot.aiActions ?? []).flatMap((action): Array<TodoItem> =>
+      action.status === "pending" && action.deciders.includes(snapshot.me)
+        ? [
+            {
+              kind: "action",
+              actionId: action.id,
+              title: action.items.map((item) => item.title).join(", "),
+            },
+          ]
+        : [],
+    ),
+    ...snapshot.drafts.flatMap((draft): Array<TodoItem> =>
+      draft.status === "pending" &&
+      (draft.requestedBy === snapshot.me || snapshot.me === snapshot.group.ownerMemberId)
+        ? [{ kind: "draft", draftId: draft.id, title: draft.title }]
+        : [],
+    ),
     ...open.flatMap((task): Array<TodoItem> =>
       myTaskAction(task, snapshot.me, byId) === "complete"
         ? [{ kind: "task", taskId: task.id, title: task.title }]

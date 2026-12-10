@@ -415,7 +415,10 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       case "task-change.propose":
       case "task-change.answer":
         return {
-          result: yield* taskChanges.handleCommand({ groupId, memberId, isOwner }, command),
+          result: yield* taskChanges.handleCommand(
+            { groupId, memberId, isOwner, requestId },
+            command,
+          ),
         };
       case "group.update": {
         if (command.directCommanders !== undefined) {

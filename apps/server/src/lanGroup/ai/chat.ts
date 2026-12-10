@@ -1,5 +1,6 @@
 import {
   type ChatAttachment,
+  type LanGroupAiAction,
   type LanGroupDraft,
   type LanGroupDraftSource,
   type LanGroupId,
@@ -54,10 +55,10 @@ const DOC_PROBLEMS: Record<Extract<LarkDoc, { readonly ok: false }>["problem"], 
   failed: "lark-cli could not read it.",
 };
 
-/** The requirements a request is about: the one its reply points at, and any it names. */
+/** Only the card being replied to identifies a requirement. */
 function requirementsAsked(
-  message: LanGroupMessage,
   repliedTo: LanGroupMessage | null,
+  actions: ReadonlyArray<LanGroupAiAction>,
   board: {
     readonly tasks: ReadonlyArray<LanGroupTask>;
     readonly requirements: ReadonlyArray<LanGroupRequirement>;
@@ -72,11 +73,18 @@ function requirementsAsked(
             (entry) => entry.draftId === card.draftId && entry.parentId === null,
           )?.id
         : undefined;
-  return board.requirements.filter(
-    (entry) =>
-      entry.archivedAt === null &&
-      (entry.id === fromReply || (entry.title.length >= 2 && message.text.includes(entry.title))),
-  );
+  const selected = new Set([fromReply]);
+  if (card?.type === "ai-action") {
+    const action = actions.find((entry) => entry.id === card.actionId);
+    for (const { target } of action?.items ?? []) {
+      selected.add(
+        target.type === "task"
+          ? board.tasks.find((task) => task.id === target.taskId)?.requirementId
+          : target.requirementId,
+      );
+    }
+  }
+  return board.requirements.filter((entry) => entry.archivedAt === null && selected.has(entry.id));
 }
 
 /**
@@ -85,7 +93,7 @@ function requirementsAsked(
  * the chat creates tasks.
  */
 export const makeChat = Effect.fn("LanGroupAiChat.make")(function* (
-  actions: Pick<Effect.Success<typeof makeAiActions>, "fromAnswer">,
+  actions: Pick<Effect.Success<typeof makeAiActions>, "fromAnswer" | "service">,
 ) {
   const bus = yield* LanGroupBus;
   const board = yield* LanGroupBoard;
@@ -143,6 +151,26 @@ export const makeChat = Effect.fn("LanGroupAiChat.make")(function* (
     return generated.transcription;
   }, Effect.scoped);
 
+  const fetchDoc = (link: { readonly title: string; readonly url: string }) =>
+    larkDocs.fetch(link.url).pipe(
+      Effect.map((doc): PromptDoc =>
+        doc.ok
+          ? {
+              title: link.title,
+              url: link.url,
+              ok: true,
+              content: doc.content,
+              truncated: doc.truncated,
+            }
+          : {
+              title: link.title,
+              url: link.url,
+              ok: false,
+              problem: `${DOC_PROBLEMS[doc.problem]}${doc.detail === null ? "" : ` (${doc.detail})`}`,
+            },
+      ),
+    );
+
   /**
    * The Feishu documents the request links to and those of the requirement it is about, read on
    * this machine. A document that cannot be read says why, for the reply to pass on.
@@ -150,47 +178,26 @@ export const makeChat = Effect.fn("LanGroupAiChat.make")(function* (
   const readDocs = Effect.fn("LanGroupAiChat.readDocs")(function* (
     groupId: LanGroupId,
     message: LanGroupMessage,
+    repliedTo: LanGroupMessage | null,
     snapshot: {
       readonly tasks: ReadonlyArray<LanGroupTask>;
       readonly requirements: ReadonlyArray<LanGroupRequirement>;
     },
   ) {
-    const repliedTo =
-      message.replyTo === null
-        ? null
-        : yield* bus.getMessage(groupId, message.replyTo).pipe(Effect.orElseSucceed(() => null));
+    const cards = repliedTo?.card?.type === "ai-action" ? yield* actions.service.list(groupId) : [];
     const index = lanGroupBoardIndex(snapshot);
     const links = [
       ...feishuLinks(message.text).map((url) => ({ title: url, url })),
-      ...requirementsAsked(message, repliedTo, snapshot).flatMap((requirement) => [
+      ...requirementsAsked(repliedTo, cards, snapshot).flatMap((requirement) => [
         ...lanGroupInheritedDocLinks(
           { type: "requirement", requirementId: requirement.id },
           index,
         ).map(({ link }) => link),
         ...requirement.docLinks,
       ]),
-    ].filter((link) => feishuLinks(link.url).length > 0);
+    ].filter((link) => feishuLinks(link.url).includes(link.url));
     const unique = [...new Map(links.map((link) => [link.url, link])).values()].slice(0, DOCS_MAX);
-    return yield* Effect.forEach(unique, (link) =>
-      larkDocs.fetch(link.url).pipe(
-        Effect.map((doc): PromptDoc =>
-          doc.ok
-            ? {
-                title: link.title,
-                url: link.url,
-                ok: true,
-                content: doc.content,
-                truncated: doc.truncated,
-              }
-            : {
-                title: link.title,
-                url: link.url,
-                ok: false,
-                problem: `${DOC_PROBLEMS[doc.problem]}${doc.detail === null ? "" : ` (${doc.detail})`}`,
-              },
-        ),
-      ),
-    );
+    return yield* Effect.forEach(unique, fetchDoc);
   });
 
   /** Everything the answer is made from: history before the message, board, drafts, docs, images. */
@@ -203,14 +210,25 @@ export const makeChat = Effect.fn("LanGroupAiChat.make")(function* (
     const groupId = group.id;
     const history = yield* bus.readMessages(groupId, message.seq);
     const snapshot = yield* board.snapshot(groupId);
+    const reply = message.replyTo === null ? null : yield* bus.getMessage(groupId, message.replyTo);
+    const card = reply?.card;
+    const target = card?.type === "task-draft" ? card.draftId : null;
     const drafts = snapshot.drafts
       .filter(
         (draft) =>
+          (target === null || draft.id === target) &&
           draft.status === "pending" &&
           (draft.requestedBy === authorId || authorId === group.ownerMemberId),
       )
       .slice(-DRAFTS_SHOWN);
-    const docs = yield* readDocs(groupId, message, snapshot);
+    if (
+      target !== null &&
+      drafts.length === 0 &&
+      !message.mentions.some((mention) => mention.type === "group-ai")
+    )
+      return null;
+    const editing = drafts.find((draft) => draft.id === target)?.id ?? null;
+    const docs = yield* readDocs(groupId, message, reply, snapshot);
     const wanted = messageImages(message);
     const read = yield* Effect.forEach(wanted, (attachment) =>
       bus.readAttachment(groupId, attachment.id).pipe(Effect.option),
@@ -225,22 +243,52 @@ export const makeChat = Effect.fn("LanGroupAiChat.make")(function* (
         tasks: snapshot.tasks,
         requirements: snapshot.requirements,
         drafts,
+        targetDraftId: editing,
         docs,
         message,
         images: shown,
         now,
       });
     const chosen = group.groupAi.modelSelection ?? null;
-    const text =
+    const generate = () =>
       wanted.length === 0
-        ? yield* ask(promptWith("none"), [], chosen)
+        ? ask(promptWith("none"), [], chosen)
         : images.length < wanted.length
-          ? yield* ask(promptWith("missing"), [], chosen)
+          ? ask(promptWith("missing"), [], chosen)
           : // A model that cannot take images says so by failing: it answers without them, told so.
-            yield* ask(promptWith("attached"), images, chosen).pipe(
+            ask(promptWith("attached"), images, chosen).pipe(
               Effect.catch(() => ask(promptWith("missing"), [], chosen)),
             );
-    return { text, history, drafts, docs };
+    const text = yield* generate();
+    const answer = parseChatAnswer(text, members);
+    const first = answer.draft;
+    const range = first?.source;
+    if (target === null && range && docs.length < DOCS_MAX) {
+      const covered = history.filter(
+        (entry) =>
+          entry.seq >= range.fromSeq && entry.seq <= range.toSeq && entry.seq < message.seq,
+      );
+      const urls = [...new Set(covered.flatMap((entry) => feishuLinks(entry.text)))]
+        .filter((url) => !docs.some((doc) => doc.url === url))
+        .slice(0, DOCS_MAX - docs.length);
+      if (urls.length) {
+        docs.push(...(yield* Effect.forEach(urls, (url) => fetchDoc({ title: url, url }))));
+        const refined = parseChatAnswer(yield* generate(), members);
+        // The second pass may refine this draft only, using the discussion that selected its documents.
+        if (refined.draft !== null)
+          return {
+            answer: {
+              ...refined,
+              draft: { ...refined.draft, source: range, revises: first?.revises ?? null },
+            },
+            history,
+            drafts,
+            docs,
+            target,
+          };
+      }
+    }
+    return { answer, history, drafts, docs, target: editing };
   });
 
   /** The stretch of chat a draft says it summarised, when those messages exist. */
@@ -261,7 +309,7 @@ export const makeChat = Effect.fn("LanGroupAiChat.make")(function* (
         first === undefined || last === undefined
           ? null
           : { fromSeq: first.seq, toSeq: last.seq, from: first.createdAt, to: last.createdAt },
-      docs: docs.flatMap((doc) => (doc.ok ? [{ title: doc.title, url: doc.url }] : [])),
+      docs: docs.map(({ title, url }) => ({ title, url })),
     };
   };
 
@@ -274,6 +322,7 @@ export const makeChat = Effect.fn("LanGroupAiChat.make")(function* (
     known: {
       readonly drafts: ReadonlyArray<LanGroupDraft>;
       readonly history: ReadonlyArray<LanGroupMessage>;
+      readonly target: string | null;
       readonly docs: ReadonlyArray<PromptDoc>;
     },
   ) {
@@ -282,12 +331,13 @@ export const makeChat = Effect.fn("LanGroupAiChat.make")(function* (
       subRequirements: draft.subRequirements,
       tasks: draft.tasks,
     };
-    const revised = known.drafts.find((entry) => entry.id === draft.revises);
+    const revised = known.drafts.find((entry) => entry.id === (known.target ?? draft.revises));
     if (revised !== undefined) {
       // As the sender, so only who may change the draft changes it.
       yield* uplink.sendAs(groupId, authorId, `ai-draft:${message.id}`, {
         type: "draft.update",
         draftId: revised.id,
+        expectedVersion: revised.version ?? 0,
         ...content,
       });
       return null;
@@ -321,19 +371,29 @@ export const makeChat = Effect.fn("LanGroupAiChat.make")(function* (
       );
     const asked = yield* askAbout(group, message, authorId, members).pipe(Effect.result);
     if (asked._tag === "Failure") return yield* sorry(asked.failure);
-    const { reply, draft, operations, orderQuestion } = parseChatAnswer(
-      asked.success.text,
-      members,
-    );
+    if (asked.success === null) return;
+    const { reply: generatedReply, draft, operations, orderQuestion } = asked.success.answer;
+    const reply = asked.success.docs.some((doc) => doc.ok)
+      ? [generatedReply, "文档由群主的飞书账号读取。"].filter(Boolean).join("\n")
+      : generatedReply;
     const made =
       draft === null
         ? null
         : yield* saveDraft(groupId, message, authorId, draft, asked.success).pipe(Effect.result);
-    if (made?._tag === "Failure")
-      yield* Effect.logWarning("LAN group AI could not save its draft", { cause: made.failure });
+    if (made?._tag === "Failure") {
+      yield* bus.postMessage(groupId, { author, text: made.failure.message, replyTo: message.id });
+      return;
+    }
     const created = made?._tag === "Success" ? made.success : null;
     const action = yield* actions
-      .fromAnswer(groupId, message.id, authorId, { operations, orderQuestion })
+      .fromAnswer(
+        groupId,
+        message.id,
+        authorId,
+        asked.success.target === null
+          ? { operations, orderQuestion }
+          : { operations: [], orderQuestion: null },
+      )
       .pipe(Effect.result);
     if (action._tag === "Failure") {
       yield* Effect.logWarning("LAN group AI could not change the board", {
@@ -368,7 +428,11 @@ export const makeChat = Effect.fn("LanGroupAiChat.make")(function* (
     authorId: LanGroupMemberId,
   ) {
     // Plain chat, @someone and @someone's AI are messages, nothing more.
-    if (!message.mentions.some((mention) => mention.type === "group-ai")) return;
+    if (!message.mentions.some((mention) => mention.type === "group-ai")) {
+      if (message.replyTo === null) return;
+      const reply = yield* bus.getMessage(groupId, message.replyTo);
+      if (reply?.card?.type !== "task-draft") return;
+    }
     const members = yield* bus.listMembers(groupId);
     if (!members.some((member) => member.id === authorId)) return;
     yield* answer(yield* bus.getGroup(groupId), message, authorId, members);

@@ -272,3 +272,31 @@ it.effect("moves an old board to requirements once, losing no task, round or pul
     );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect("keeps old draft reviewers and translates waits on review rows", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* seedOldBoard;
+    const reviewer = { type: "member", memberId: XIAOWANG };
+    const old = [
+      { ref: "a", kind: "work", waitsOn: [] },
+      { ref: "b", kind: "work", waitsOn: [] },
+      { ref: "r", kind: "review", reviews: ["a"], waitsOn: ["a", "b"], assignee: reviewer },
+      { ref: "c", kind: "work", waitsOn: ["r"] },
+    ];
+    yield* sql`UPDATE lan_group_drafts SET tasks = ${JSON.stringify(old)} WHERE draft_id = 'draft-1'`;
+    yield* ensureLanGroupBoardSchema;
+    const [row] = yield* sql<{
+      tasks: string;
+    }>`SELECT tasks FROM lan_group_drafts WHERE draft_id = 'draft-1'`;
+    assert.deepInclude(JSON.parse(row!.tasks)[0], {
+      review: { mode: "reviewer", reviewer },
+      waitsOn: ["b"],
+    });
+    assert.deepEqual(JSON.parse(row!.tasks)[2].waitsOn, ["a"]);
+    assert.deepEqual(JSON.parse(row!.tasks)[1].review, {
+      mode: "reviewer",
+      reviewer: { type: "member", memberId: LISI },
+    });
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

@@ -284,6 +284,8 @@ export const applyEvent = (
           : [...requests, event.request],
       };
     }
+    case "ai-action.upserted":
+      return { ...next, aiActions: upsertBy(next.aiActions ?? [], event.action) };
     case "task-change.upserted":
       return { ...next, taskChanges: upsertBy(next.taskChanges ?? [], event.proposal) };
     default:

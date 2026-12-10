@@ -84,6 +84,7 @@ export class LanGroupTaskChanges extends Context.Service<
         readonly groupId: LanGroupId;
         readonly memberId: LanGroupMemberId;
         readonly isOwner: boolean;
+        readonly requestId?: string;
       },
       command: LanGroupTaskChangeCommand,
     ) => Effect.Effect<LanGroupCommandResult, LanGroupError>;

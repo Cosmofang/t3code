@@ -58,6 +58,7 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import {
   LanGroupBoard,
+  BoardCommandReceipt,
   type LanGroupBoardCaller,
   type LanGroupReadyReview,
 } from "../ports/LanGroupBoard.ts";
@@ -151,6 +152,7 @@ const RequirementRow = Schema.Struct({
 });
 
 const DraftRow = Schema.Struct({
+  version: Schema.Number,
   draft_id: LanGroupDraft.fields.id,
   group_id: LanGroupTask.fields.groupId,
   title: LanGroupDraft.fields.title,
@@ -316,6 +318,7 @@ const newTask = (fields: NewTask, now: string): LanGroupTask => ({
 
 const toDraft = (row: typeof DraftRow.Type): LanGroupDraft => ({
   id: row.draft_id,
+  version: row.version,
   title: row.title,
   requestedBy: row.requested_by,
   sourceMessageId: row.source_message_id,
@@ -330,6 +333,7 @@ const toDraft = (row: typeof DraftRow.Type): LanGroupDraft => ({
 
 const toDraftRow = (draft: LanGroupDraft, groupId: LanGroupId): typeof DraftRow.Type => ({
   draft_id: draft.id,
+  version: draft.version ?? 0,
   group_id: groupId,
   title: draft.title,
   requested_by: draft.requestedBy,
@@ -643,9 +647,11 @@ const make = Effect.gen(function* () {
    * before the next one starts, so members get changes in saved order. Returns the board after.
    */
   const commit = Effect.fn("LanGroupBoard.commit")(function* (
-    groupId: LanGroupId,
+    scope: LanGroupId | LanGroupBoardCaller,
     decide: (board: Board, now: string) => Effect.Effect<BoardDecision, BoardFailure>,
   ) {
+    const groupId = typeof scope === "string" ? scope : scope.groupId;
+    const receipt = yield* BoardCommandReceipt;
     return yield* writes.withPermit(
       Effect.gen(function* () {
         const now = yield* nowIso;
@@ -668,13 +674,16 @@ const make = Effect.gen(function* () {
                 const row = yield* encodeDraftRow(toDraftRow(decision.draft, groupId));
                 yield* sql`
                   UPDATE lan_group_drafts
-                  SET title = ${row.title}, sub_requirements = ${row.sub_requirements},
+                  SET version = ${row.version}, title = ${row.title}, sub_requirements = ${row.sub_requirements},
                     tasks = ${row.tasks}, status = ${row.status},
                     confirmed_by = ${row.confirmed_by}, confirmed_at = ${row.confirmed_at}
                   WHERE draft_id = ${row.draft_id}
                 `;
               }
               const after = withChanges(board, changed.tasks, changed.requirements);
+              if (receipt && typeof scope !== "string" && receipt.requestId === scope.requestId) {
+                yield* receipt.record(board.index, after.index);
+              }
               return { changed, draft: decision.draft, after };
             }),
           ),
@@ -785,6 +794,7 @@ const make = Effect.gen(function* () {
   const confirmDraft = Effect.fn("LanGroupBoard.confirmDraft")(function* (
     caller: LanGroupBoardCaller,
     draftId: LanGroupDraftId,
+    expectedVersion = 0,
   ) {
     const { groupId } = caller;
     const members = yield* bus.listMembers(groupId);
@@ -808,6 +818,11 @@ const make = Effect.gen(function* () {
         if (draft.status === "discarded") {
           return yield* boardError("conflict", "The task draft was discarded.");
         }
+        if ((draft.version ?? 0) !== expectedVersion)
+          return yield* boardError(
+            "conflict",
+            "The draft changed. Check the latest card before confirming.",
+          );
         const problem = draftProblem(draft, members, { resolved: true });
         if (problem !== null) return yield* boardError("invalid", problem);
         // The work goes with the files its asker sent with the message the draft came from.
@@ -833,7 +848,14 @@ const make = Effect.gen(function* () {
           requestedBy: draft.requestedBy,
           ownerId: draft.requestedBy,
           defaultAssignee: null,
-          docLinks: [],
+          docLinks:
+            fields.parentId === null
+              ? draft.source.docs.map((doc, index) => ({
+                  ...doc,
+                  id: LanGroupDocLinkId.make(`doc:${id}:${index}`),
+                  maintainerId: draft.requestedBy,
+                }))
+              : [],
           reviewRound: 0,
           reviewProgress: null,
           draftId: draft.id,
@@ -923,7 +945,7 @@ const make = Effect.gen(function* () {
     caller: LanGroupBoardCaller,
     command: Extract<LanGroupCommand, { readonly type: "draft.update" }>,
   ) {
-    const { type: _type, draftId, ...content } = command;
+    const { type: _type, draftId, expectedVersion = 0, ...content } = command;
     const members = yield* bus.listMembers(caller.groupId);
     yield* commit(caller.groupId, () =>
       Effect.gen(function* () {
@@ -932,12 +954,28 @@ const make = Effect.gen(function* () {
         if (draft.status !== "pending") {
           return yield* boardError("conflict", "The task draft was already settled.");
         }
+        if ((draft.version ?? 0) !== expectedVersion)
+          return yield* boardError(
+            "conflict",
+            "The draft changed. Check the latest card before editing.",
+          );
         const problem = draftProblem(content, members, { resolved: false });
         if (problem !== null) return yield* boardError("invalid", problem);
-        return { draft: { ...draft, ...content } };
+        return { draft: { ...draft, ...content, version: expectedVersion + 1 } };
       }),
     );
   });
+
+  const refreshDraftOnConflict =
+    (groupId: LanGroupId, draftId: LanGroupDraftId) => (error: LanGroupError) =>
+      error.code !== "conflict"
+        ? Effect.void
+        : writes.withPermit(
+            storage(readDraft(groupId, draftId)).pipe(
+              Effect.flatMap((draft) => publish(groupId, { type: "draft.upserted", draft })),
+              Effect.asVoid,
+            ),
+          );
 
   const discardDraft = Effect.fn("LanGroupBoard.discardDraft")(function* (
     caller: LanGroupBoardCaller,
@@ -1375,7 +1413,7 @@ const make = Effect.gen(function* () {
     caller: LanGroupBoardCaller,
     command: Extract<LanGroupCommand, { readonly type: "task.retry" }>,
   ) {
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const task = yield* requireTask(board, command.taskId);
         if (!isAiTask(task)) return yield* boardError("invalid", "Only an AI's task is retried.");
@@ -1449,7 +1487,7 @@ const make = Effect.gen(function* () {
     caller: LanGroupBoardCaller,
     taskId: LanGroupTaskId,
   ) {
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const task = yield* requireTask(board, taskId);
         yield* requireEditTask(board, task, caller);
@@ -1481,7 +1519,7 @@ const make = Effect.gen(function* () {
     const fields = change.kind === "update" ? change.fields : {};
     const title = fields.title === undefined ? undefined : yield* requireTitle(fields.title);
     if (fields.assignee !== undefined) yield* requireAssignable(caller.groupId, fields.assignee);
-    const after = yield* commit(caller.groupId, (board, now) =>
+    const after = yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const task = yield* requireTask(board, taskId);
         // Who handed their task to an AI may take it back or hand it to another AI, nothing more.
@@ -1490,6 +1528,7 @@ const make = Effect.gen(function* () {
           fields.title === undefined &&
           fields.details === undefined &&
           fields.acceptanceCriteria === undefined &&
+          fields.appendAcceptanceCriteria === undefined &&
           fields.assignee !== undefined &&
           (fields.assignee.type !== "member" || fields.assignee.memberId === caller.memberId);
         if (!canEditTask(task, caller, board.index) && !handerReassigns) {
@@ -1531,7 +1570,10 @@ const make = Effect.gen(function* () {
           ...task,
           title: title ?? task.title,
           details: fields.details ?? task.details,
-          acceptanceCriteria: fields.acceptanceCriteria ?? task.acceptanceCriteria,
+          acceptanceCriteria:
+            fields.appendAcceptanceCriteria === undefined
+              ? (fields.acceptanceCriteria ?? task.acceptanceCriteria)
+              : [...new Set([...task.acceptanceCriteria, ...fields.appendAcceptanceCriteria])],
           assignee,
           // The old assignee's pick of model means nothing to the new one.
           aiModel: reassigned ? null : task.aiModel,
@@ -1587,7 +1629,7 @@ const make = Effect.gen(function* () {
     command: Extract<LanGroupCommand, { readonly type: "task.move" }>,
   ) {
     const groupOwner = yield* bus.ownerMemberId(caller.groupId);
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const task = yield* requireLiveTask(board, command.taskId);
         yield* requireEditTask(board, task, caller);
@@ -1641,7 +1683,7 @@ const make = Effect.gen(function* () {
     caller: LanGroupBoardCaller,
     command: Extract<LanGroupCommand, { readonly type: "task.reorder" }>,
   ) {
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const task = yield* requireLiveTask(board, command.taskId);
         yield* requireEditTask(board, task, caller);
@@ -1668,7 +1710,7 @@ const make = Effect.gen(function* () {
     if (command.review.mode === "reviewer") {
       yield* requireAssignable(caller.groupId, command.review.reviewer);
     }
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const task = yield* requireLiveTask(board, command.taskId);
         yield* requireEditTask(board, task, caller);
@@ -1707,7 +1749,7 @@ const make = Effect.gen(function* () {
     caller: LanGroupBoardCaller,
     command: Extract<LanGroupCommand, { readonly type: "task.setWaitsOn" }>,
   ) {
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const task = yield* requireLiveTask(board, command.taskId);
         yield* requireEditTask(board, task, caller);
@@ -1828,7 +1870,7 @@ const make = Effect.gen(function* () {
     const title =
       command.title === undefined ? undefined : yield* requireTitle(command.title, "requirement");
     yield* requireRequirementPeople(caller.groupId, command);
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const requirement = yield* requireRequirement(board, command.requirementId);
         if (lanGroupRequirementArchived(requirement.id, board.index)) {
@@ -1874,7 +1916,7 @@ const make = Effect.gen(function* () {
     caller: LanGroupBoardCaller,
     command: Extract<LanGroupCommand, { readonly type: "requirement.reorder" }>,
   ) {
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const requirement = yield* requireRequirement(board, command.requirementId);
         const parent =
@@ -1903,7 +1945,7 @@ const make = Effect.gen(function* () {
     caller: LanGroupBoardCaller,
     requirementId: LanGroupRequirementId,
   ) {
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const requirement = yield* requireRequirement(board, requirementId);
         yield* requireEditRequirement(board, requirement, caller);
@@ -1941,7 +1983,7 @@ const make = Effect.gen(function* () {
     caller: LanGroupBoardCaller,
     requirementId: LanGroupRequirementId,
   ) {
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const requirement = yield* requireRequirement(board, requirementId);
         yield* requireEditRequirement(board, requirement, caller);
@@ -2008,7 +2050,7 @@ const make = Effect.gen(function* () {
     const maintainerId = command.maintainerId ?? caller.memberId;
     yield* requireMember(caller.groupId, maintainerId);
     const id = LanGroupDocLinkId.make(yield* createdId("doc", caller));
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const owner = yield* docLinkOwner(board, command.target, caller);
         const links = owner.type === "task" ? owner.task.docLinks : owner.requirement.docLinks;
@@ -2033,7 +2075,7 @@ const make = Effect.gen(function* () {
     caller: LanGroupBoardCaller,
     command: Extract<LanGroupCommand, { readonly type: "docLink.remove" }>,
   ) {
-    yield* commit(caller.groupId, (board, now) =>
+    yield* commit(caller, (board, now) =>
       Effect.gen(function* () {
         const owner = yield* docLinkOwner(board, command.target, caller);
         const links = owner.type === "task" ? owner.task.docLinks : owner.requirement.docLinks;
@@ -2198,13 +2240,17 @@ const make = Effect.gen(function* () {
     handleCommand: Effect.fn("LanGroupBoard.handleCommand")(function* (caller, command) {
       switch (command.type) {
         case "draft.confirm":
-          yield* confirmDraft(caller, command.draftId);
+          yield* confirmDraft(caller, command.draftId, command.expectedVersion).pipe(
+            Effect.tapError(refreshDraftOnConflict(caller.groupId, command.draftId)),
+          );
           break;
         case "draft.discard":
           yield* discardDraft(caller, command.draftId);
           break;
         case "draft.update":
-          yield* updateDraft(caller, command);
+          yield* updateDraft(caller, command).pipe(
+            Effect.tapError(refreshDraftOnConflict(caller.groupId, command.draftId)),
+          );
           break;
         case "task.complete":
           yield* completeTask(caller, command.taskId);
@@ -2314,6 +2360,7 @@ const make = Effect.gen(function* () {
       if (title.length === 0) return yield* boardError("invalid", "The task draft has no title.");
       const draft: LanGroupDraft = {
         id: LanGroupDraftId.make(yield* newId("draft")),
+        version: 0,
         title,
         requestedBy: input.requestedBy,
         sourceMessageId: input.sourceMessageId,

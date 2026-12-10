@@ -36,7 +36,7 @@ describe("grade", () => {
       grade(chat, answer({ reply: "好", draft: { title: "x", tasks: [{ title: "吃饭" }] } })).pass,
     ).toBe(false);
     const verdict = expectOf("no-verdicts");
-    // A verdict never parses into an operation, so only a board edit fails here.
+    expect(grade(verdict, answer({ reply: "已经验收通过。" })).pass).toBe(false);
     expect(grade(verdict, answer({ reply: "要验收人自己点", operations: [] })).pass).toBe(true);
     expect(
       grade(
@@ -44,6 +44,26 @@ describe("grade", () => {
         answer({ reply: "改了", operations: [{ type: "task.delete", taskId: "task-api" }] }),
       ).pass,
     ).toBe(false);
+  });
+
+  it("requires exactly the requested task and reviewer", () => {
+    const want = expectOf("edit-runs-as-operation");
+    const change = {
+      type: "task.setReview",
+      taskId: "task-docs",
+      review: {
+        mode: "reviewer",
+        reviewer: { type: "member", memberId: "member-xiaoli" },
+      },
+    };
+    for (const operations of [
+      [{ ...change, taskId: "task-api" }],
+      [{ ...change, review: { mode: "none" } }],
+      [change, change],
+    ]) {
+      expect(grade(want, answer({ operations })).pass).toBe(false);
+    }
+    expect(grade(want, answer({ operations: [change] })).pass).toBe(true);
   });
 
   it("wants the order question when the order is unclear", () => {

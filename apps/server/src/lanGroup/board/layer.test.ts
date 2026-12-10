@@ -300,6 +300,10 @@ it.layer(layer)("LanGroupBoard", (it) => {
       const draft = yield* board.createDraft(groupId, {
         ...EXCEL_DRAFT,
         title: " Export to Excel ",
+        source: {
+          discussion: null,
+          docs: [{ title: "Spec", url: "https://acme.feishu.cn/docx/spec" }],
+        },
         requestedBy: LISI,
       });
       assert.strictEqual(draft.status, "pending");
@@ -322,6 +326,7 @@ it.layer(layer)("LanGroupBoard", (it) => {
       });
       snapshot = yield* board.snapshot(groupId);
       const top = snapshot.requirements.find((entry) => entry.parentId === null)!;
+      assert.equal(top.docLinks[0]?.url, "https://acme.feishu.cn/docx/spec");
       const sub = (title: string) => snapshot.requirements.find((entry) => entry.title === title)!;
       assert.deepStrictEqual(
         [top.title, top.requestedBy, top.ownerId, top.reviewer, top.draftId],
@@ -415,6 +420,7 @@ it.layer(layer)("LanGroupBoard", (it) => {
       const pick = {
         type: "draft.update",
         draftId: nobody.draft.id,
+        expectedVersion: 0,
         title: "Plan",
         subRequirements: [],
         tasks: [work("a", person(XIAOWANG))],
@@ -422,9 +428,24 @@ it.layer(layer)("LanGroupBoard", (it) => {
       const notTheirs = yield* Effect.flip(board.handleCommand(caller(groupId, XIAOWANG), pick));
       assert.strictEqual(notTheirs.code, "forbidden");
       yield* board.handleCommand(caller(groupId, OWNER), pick);
+      assert.strictEqual(
+        (yield* Effect.flip(board.handleCommand(caller(groupId, OWNER), pick))).code,
+        "conflict",
+      );
+      assert.strictEqual(
+        (yield* Effect.flip(
+          board.handleCommand(caller(groupId, OWNER), {
+            type: "draft.confirm",
+            draftId: pick.draftId,
+            expectedVersion: 0,
+          }),
+        )).code,
+        "conflict",
+      );
       yield* board.handleCommand(caller(groupId, OWNER), {
         type: "draft.confirm",
         draftId: nobody.draft.id,
+        expectedVersion: 1,
       });
       assert.strictEqual((yield* board.snapshot(groupId)).tasks.length, 1);
 
