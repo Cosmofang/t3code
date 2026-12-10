@@ -1157,6 +1157,7 @@ it("a member's machine never moves a read position back on a late event", () => 
     members: [member("lisi", 42)],
     messages: [],
     tasks: [],
+    requirements: [],
     drafts: [],
     lastSeq: 50,
     readSeq: 0,

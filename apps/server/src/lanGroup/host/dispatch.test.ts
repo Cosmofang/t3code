@@ -6,7 +6,7 @@ import { changesReadiness } from "./dispatch.ts";
 it("scans for ready AI work only after commands that can change it", () => {
   const send = (command: LanGroupCommand) => changesReadiness(command);
   assert.isFalse(send({ type: "read.mark", seq: 3 }));
-  assert.isFalse(send({ type: "profile.set", realName: null, jobTitle: null }));
+  assert.isFalse(send({ type: "profile.set", name: "Li Si", jobTitle: null }));
   assert.isFalse(send({ type: "ai.presence", offered: true, status: "idle" }));
   assert.isFalse(send({ type: "message.send", text: "hi", mentions: [], replyTo: null }));
   assert.isTrue(
