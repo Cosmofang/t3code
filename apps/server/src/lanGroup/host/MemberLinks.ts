@@ -252,6 +252,8 @@ export const applyEvent = (
         ...next,
         messages: upsertBy(next.messages, event.message).toSorted((a, b) => a.seq - b.seq),
       };
+    case "requirement.upserted":
+      return { ...next, requirements: upsertBy(next.requirements, event.requirement) };
     case "task.upserted":
       return { ...next, tasks: upsertBy(next.tasks, event.task) };
     case "draft.upserted":

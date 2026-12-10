@@ -1,22 +1,16 @@
-import type {
-  LanGroupAttachment,
-  LanGroupId,
-  LanGroupMember,
-  LanGroupMemberId,
-  LanGroupMessage,
-  LanGroupSnapshot,
-  LanGroupTask,
-  LanGroupTaskId,
+import {
+  type LanGroupAttachment,
+  type LanGroupId,
+  type LanGroupMember,
+  type LanGroupMemberId,
+  type LanGroupMessage,
+  lanGroupRequirementPath,
+  type LanGroupSnapshot,
+  type LanGroupTask,
+  type LanGroupTaskId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import {
-  ChevronRightIcon,
-  ClipboardCheckIcon,
-  ImageIcon,
-  ListTodoIcon,
-  MessageSquareIcon,
-  XIcon,
-} from "lucide-react";
+import { ChevronRightIcon, ImageIcon, ListTodoIcon, MessageSquareIcon, XIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import {
@@ -30,6 +24,7 @@ import {
   attachmentUrl,
   assigneeView,
   isAiWork,
+  myTaskAction,
   nextStep,
   type TaskById,
 } from "./lanGroupBoard.logic";
@@ -71,26 +66,23 @@ export function LanGroupTaskDetail({
   const gt = useGT();
   const columnLabels = useBoardColumnLabels();
   const { byId, numbers, members, me } = context;
-  const KindIcon = task.kind === "review" ? ClipboardCheckIcon : ListTodoIcon;
   const number = numbers.get(task.id) ?? 0;
-  const waits = task.waitsOn.flatMap((id) => byId.get(id) ?? []);
-  const reviewed = task.reviews.flatMap((id) => byId.get(id) ?? []);
+  const waits = task.waitsOn.flatMap((id) => byId.tasks.get(id) ?? []);
+  const requirement = lanGroupRequirementPath(task.requirementId, byId);
   const source =
     task.sourceMessageId === null
       ? null
       : (snapshot.messages.find((message) => message.id === task.sourceMessageId) ?? null);
   const step = nextStep(task, byId, snapshot.group.ownerMemberId);
-  const myReview =
-    task.kind === "review" && task.assignee.type === "member" && task.assignee.memberId === me;
   const columnLabel =
-    myReview && task.column === "review"
+    myTaskAction(task, me, byId) === "review"
       ? gt("Waiting for your check", { $context: "a review task ready for its reviewer" })
       : columnLabels[task.column];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-1 border-b border-border px-2 py-1.5">
-        <KindIcon aria-hidden className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
+        <ListTodoIcon aria-hidden className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate px-1 text-xs text-muted-foreground">
           {gt("Task details")}
         </span>
@@ -106,9 +98,9 @@ export function LanGroupTaskDetail({
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
         <p className="flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
-          {task.requirement !== null ? (
+          {requirement !== null ? (
             <>
-              <span className="min-w-0 truncate">{task.requirement}</span>
+              <span className="min-w-0 truncate">{requirement}</span>
               <ChevronRightIcon aria-hidden className="size-3 shrink-0" />
             </>
           ) : null}
@@ -184,25 +176,6 @@ export function LanGroupTaskDetail({
         ) : null}
 
         {isAiWork(task) ? <AiWork task={task} /> : null}
-        {reviewed.map((other) => (
-          <AiWork
-            key={other.id}
-            task={other}
-            heading={
-              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="min-w-0 truncate text-sm font-medium text-foreground">
-                  {other.title}
-                </span>
-                <AssigneeLabel
-                  task={other}
-                  members={members}
-                  me={me}
-                  className="text-xs text-muted-foreground"
-                />
-              </span>
-            }
-          />
-        ))}
 
         {task.acceptanceCriteria.length > 0 ? (
           <Section title={gt("Done when")}>
@@ -270,15 +243,13 @@ function SourceMessage({
 }
 
 /** What an AI did in its current round: stage, summary, pull request, checks, screenshots. */
-function AiWork({ task, heading }: { readonly task: LanGroupTask; readonly heading?: ReactNode }) {
+function AiWork({ task }: { readonly task: LanGroupTask }) {
   const gt = useGT();
   const progress = task.progress;
   if (!isAiWork(task)) return null;
   return (
     <section className="mt-4 flex flex-col gap-1.5">
-      {heading ?? (
-        <h3 className="text-xs font-medium text-muted-foreground">{gt("What the AI did")}</h3>
-      )}
+      <h3 className="text-xs font-medium text-muted-foreground">{gt("What the AI did")}</h3>
       {progress === null ? (
         <p className="text-xs text-muted-foreground">{gt("The AI has not started yet.")}</p>
       ) : (
@@ -293,11 +264,6 @@ function AiWork({ task, heading }: { readonly task: LanGroupTask; readonly headi
           </span>
           {progress.summary !== null ? (
             <p className="text-sm leading-6 whitespace-pre-wrap">{progress.summary}</p>
-          ) : null}
-          {heading !== undefined && task.returnReason !== null && task.round > 0 ? (
-            <p className="text-xs whitespace-pre-wrap text-muted-foreground">
-              {gt("Sent back last time: {reason}", { reason: task.returnReason })}
-            </p>
           ) : null}
           {progress.prUrl !== null ? (
             <PullRequestLink url={progress.prUrl} title={progress.prTitle} className="text-xs" />

@@ -93,14 +93,14 @@ export const makeChat = Effect.gen(function* () {
   ) {
     const group = yield* bus.getGroup(groupId);
     const history = yield* bus.readMessages(groupId, message.seq);
-    const { tasks } = yield* board.snapshot(groupId);
+    const { tasks, requirements } = yield* board.snapshot(groupId);
     const wanted = messageImages(message);
     const read = yield* Effect.forEach(wanted, (attachment) =>
       bus.readAttachment(groupId, attachment.id).pipe(Effect.option),
     );
     const images = read.flatMap((image) => (image._tag === "Some" ? [image.value] : []));
     const promptWith = (shown: "attached" | "missing" | "none") =>
-      chatPrompt({ group, members, history, tasks, message, images: shown });
+      chatPrompt({ group, members, history, tasks, requirements, message, images: shown });
     const chosen = group.groupAi.modelSelection ?? null;
     if (wanted.length === 0) return yield* ask(promptWith("none"), [], chosen);
     if (images.length < wanted.length) return yield* ask(promptWith("missing"), [], chosen);

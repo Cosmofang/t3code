@@ -7,6 +7,7 @@ import {
   GitCommandError,
   LanGroupError,
   lanGroupJobId,
+  lanGroupReviewJobTaskId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -55,7 +56,7 @@ import * as ThreadFolders from "../../threadFolders/ThreadFolderService.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { LanGroupJobs } from "../ports/LanGroupAi.ts";
-import { LanGroupBoard } from "../ports/LanGroupBoard.ts";
+import { LanGroupBoard, type LanGroupReadyReview } from "../ports/LanGroupBoard.ts";
 import { LanGroupBus } from "../ports/LanGroupBus.ts";
 import { LanGroupUplink } from "../ports/LanGroupUplink.ts";
 import * as Attachments from "./attachments.ts";
@@ -92,19 +93,21 @@ const task = (
 ): LanGroupTask => ({
   id: id as LanGroupTaskId,
   groupId: GROUP,
-  requirement: "Excel export",
-  draftId: null,
+  requirementId: null,
   title: `Task ${id}`,
   details: "",
   acceptanceCriteria: [],
-  kind: "work",
+  review: { mode: "none" },
   waitsOn: [],
-  reviews: [],
   column: "todo",
   requestedBy: OWNER,
   round: 0,
   returnReason: null,
   progress: null,
+  reviewRound: 0,
+  reviewProgress: null,
+  order: 0,
+  docLinks: [],
   sourceMessageId: null,
   createdAt: AT,
   updatedAt: AT,
@@ -178,6 +181,7 @@ function makeWorld() {
     tasks: new Map<string, LanGroupTask>(),
     /** Who asked for a task's current round, as the board recorded it. */
     roundRequesters: new Map<string, LanGroupMemberId>(),
+    reviews: [] as Array<LanGroupReadyReview>,
     drafts: [] as Array<LanGroupDraft>,
     posted: [] as Array<LanGroupMessage>,
     published: [] as Array<{
@@ -293,7 +297,24 @@ function makeWorld() {
     }),
     Layer.mock(LanGroupBoard)({
       snapshot: () =>
-        Effect.sync(() => ({ tasks: [...world.tasks.values()], drafts: world.drafts })),
+        Effect.sync(() => ({
+          requirements: [],
+          tasks: [...world.tasks.values()],
+          drafts: world.drafts,
+        })),
+      readyAiReviews: () => Effect.sync(() => world.reviews),
+      jobAssignee: (_groupId, jobTaskId) => {
+        const found =
+          world.tasks.get(jobTaskId)?.assignee ??
+          world.reviews.find((review) => review.jobTaskId === jobTaskId)?.reviewer;
+        return found === undefined
+          ? Effect.fail(new LanGroupError({ message: "no task", code: "not-found" }))
+          : Effect.succeed(found);
+      },
+      applyReviewProgress: (_groupId, _jobTaskId, progress) =>
+        Effect.sync(() => {
+          world.applied.push(progress);
+        }),
       readyAiTasks: () =>
         Effect.sync(() =>
           [...world.tasks.values()].filter(
@@ -821,22 +842,12 @@ it.effect("offers each ready AI task once with one progress card, and records re
           },
         }),
       );
-      world.tasks.set(
-        "task-review",
-        task("task-review", {
-          kind: "review",
-          assignee: { type: "member", memberId: LISI },
-          column: "done",
-          waitsOn: ["task-code" as LanGroupTaskId],
-          reviews: ["task-code" as LanGroupTaskId],
-        }),
-      );
       world.tasks.set("task-docs", task("task-docs", { assignee: { type: "group-ai" } }));
       world.tasks.set(
         "task-tests",
         task("task-tests", {
           assignee: { type: "member-ai", memberId: LISI },
-          waitsOn: ["task-review" as LanGroupTaskId],
+          waitsOn: ["task-code" as LanGroupTaskId],
         }),
       );
       world.tasks.set(
@@ -927,15 +938,19 @@ it.effect("offers an AI's review with the work it checks, from that work's branc
           },
         }),
       );
-      // The board offers it once the work waits for review; this fake offers any AI task in todo.
-      world.tasks.set(
-        "task-review",
-        task("task-review", {
-          kind: "review",
-          assignee: { type: "member-ai", memberId: LISI },
-          reviews: ["task-code" as LanGroupTaskId],
-        }),
-      );
+      // The board offers an AI review once the work waits for it.
+      const code = world.tasks.get("task-code")!;
+      world.reviews.push({
+        jobTaskId: lanGroupReviewJobTaskId(code.id),
+        round: 0,
+        reviewer: { type: "member-ai", memberId: LISI },
+        title: code.title,
+        details: code.details,
+        acceptanceCriteria: code.acceptanceCriteria,
+        requirement: null,
+        requestedBy: OWNER,
+        items: [code],
+      });
 
       yield* ai.jobs.offerReady(GROUP);
       yield* ai.drain;
@@ -945,6 +960,7 @@ it.effect("offers an AI's review with the work it checks, from that work's branc
       assert.strictEqual(job?.baseBranch, "lan/export-excel");
       assert.deepStrictEqual(job?.review, [
         {
+          taskId: "task-code" as LanGroupTaskId,
           title: world.tasks.get("task-code")!.title,
           details: world.tasks.get("task-code")!.details,
           acceptanceCriteria: ["金额两位小数"],
@@ -1156,16 +1172,7 @@ it.effect("asks again when a reviewer who may not command the group AI returns i
           assignee: { type: "group-ai" },
           round: 1,
           returnReason: "金额要保留两位小数",
-        }),
-      );
-      world.tasks.set(
-        "task-review",
-        task("task-review", {
-          kind: "review",
-          assignee: { type: "member", memberId: XIAOWANG },
-          column: "doing",
-          waitsOn: ["task-code" as LanGroupTaskId],
-          reviews: ["task-code" as LanGroupTaskId],
+          review: { mode: "reviewer", reviewer: { type: "member", memberId: XIAOWANG } },
         }),
       );
       yield* ai.jobs.offerReady(GROUP);
@@ -1212,15 +1219,6 @@ it.effect("offers a retried round as asked for by whoever retried it, with the t
           aiModel: { instanceId: "codex", model: "gpt-5" } as never,
         }),
       );
-      world.tasks.set(
-        "task-review",
-        task("task-review", {
-          kind: "review",
-          assignee: { type: "member", memberId: XIAOWANG },
-          waitsOn: ["task-tests" as LanGroupTaskId],
-          reviews: ["task-tests" as LanGroupTaskId],
-        }),
-      );
       world.roundRequesters.set("task-tests", LISI);
       yield* ai.jobs.offerReady(GROUP);
       const offered = world.published.flatMap(({ event }) =>
@@ -1248,6 +1246,61 @@ it.effect("offers a retried round as asked for by whoever retried it, with the t
       assert.strictEqual(
         world.published.filter(({ event }) => event.type === "job.offered").length,
         2,
+      );
+    }),
+  ),
+);
+
+it.effect("withdraws an offer whose task moved on, and refuses a yes to a round that waits", () =>
+  run(({ world }) =>
+    Effect.gen(function* () {
+      world.hosted = true;
+      const ai = yield* buildAi;
+      world.tasks.set(
+        "task-fields",
+        task("task-fields", { assignee: { type: "member", memberId: XIAOWANG } }),
+      );
+      world.tasks.set(
+        "task-tests",
+        task("task-tests", {
+          assignee: { type: "member-ai", memberId: LISI },
+          docLinks: [
+            {
+              id: "doc-cases" as never,
+              title: "测试用例",
+              url: "https://example.invalid/cases",
+              maintainerId: LISI,
+            },
+          ],
+        }),
+      );
+      yield* ai.jobs.offerReady(GROUP);
+      const offered = world.published.flatMap(({ event }) =>
+        event.type === "job.offered" ? [event.job] : [],
+      );
+      assert.deepStrictEqual(offered[0]?.docLinks, [
+        { title: "测试用例", url: "https://example.invalid/cases" },
+      ]);
+      const jobId = lanGroupJobId("task-tests" as LanGroupTaskId, 0);
+      // It came to wait on 小王's fields before 李四's machine said yes.
+      world.tasks.set("task-tests", {
+        ...world.tasks.get("task-tests")!,
+        waitsOn: ["task-fields" as LanGroupTaskId],
+      });
+      const late = yield* ai.jobs
+        .handleCommand(
+          { groupId: GROUP, memberId: LISI },
+          { type: "job.decide", jobId, decision: "accept" },
+        )
+        .pipe(Effect.flip);
+      assert.strictEqual(late.code, "conflict");
+      // The board moved it to its next round: the open offer goes back.
+      world.tasks.set("task-tests", { ...world.tasks.get("task-tests")!, round: 1 });
+      yield* ai.jobs.offerReady(GROUP);
+      assert.isTrue(
+        world.published.some(
+          ({ event, to }) => event.type === "job.withdrawn" && event.jobId === jobId && to === LISI,
+        ),
       );
     }),
   ),

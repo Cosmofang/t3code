@@ -1,4 +1,4 @@
-import type { BoardColumn } from "@t3tools/contracts";
+import { type BoardColumn, lanGroupTaskArchived } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { FolderGit2Icon, PlusIcon, SquareKanbanIcon } from "lucide-react";
 import { useState } from "react";
@@ -11,13 +11,7 @@ import {
 } from "../../components/board/useBoardColumnLabels";
 import { cn } from "../../lib/utils";
 import type { LanGroupBoardTabProps } from "../slots";
-import {
-  indexTasks,
-  isRemoved,
-  sharedRequirement,
-  taskNumbers,
-  tasksByColumn,
-} from "./lanGroupBoard.logic";
+import { indexTasks, sharedRequirement, taskNumbers, tasksByColumn } from "./lanGroupBoard.logic";
 import { LanGroupNewTaskDialog } from "./LanGroupNewTaskDialog";
 import { LanGroupTaskCard } from "./LanGroupTaskCard";
 import { LanGroupTaskDetail } from "./LanGroupTaskDetail";
@@ -41,13 +35,13 @@ export function LanGroupBoardTab({
   }
   const { members, me } = snapshot;
   // A removed task leaves the board; numbers stay as they were when it was on it.
-  const tasks = snapshot.tasks.filter((task) => !isRemoved(task));
-  const byId = indexTasks(snapshot.tasks);
+  const byId = indexTasks(snapshot);
+  const tasks = snapshot.tasks.filter((task) => !lanGroupTaskArchived(task, byId));
   const numbers = taskNumbers(snapshot.tasks);
   const columns = tasksByColumn(tasks);
-  const requirement = sharedRequirement(tasks);
+  const requirement = sharedRequirement(tasks, byId);
   const projectLabel = snapshot.group.groupAi.projectLabel;
-  const selected = selectedTaskId === null ? null : (byId.get(selectedTaskId) ?? null);
+  const selected = selectedTaskId === null ? null : (byId.tasks.get(selectedTaskId) ?? null);
 
   const emptyHint = (column: BoardColumn) =>
     column === "todo"

@@ -63,6 +63,11 @@ export function applyLanGroupStreamItem(
         ...state,
         snapshot: { ...next, messages: upsertBy(next.messages, event.message).toSorted(bySeq) },
       };
+    case "requirement.upserted":
+      return {
+        ...state,
+        snapshot: { ...next, requirements: upsertBy(next.requirements, event.requirement) },
+      };
     case "task.upserted":
       return { ...state, snapshot: { ...next, tasks: upsertBy(next.tasks, event.task) } };
     case "draft.upserted":

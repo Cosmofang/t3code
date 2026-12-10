@@ -11,7 +11,11 @@ import {
   type LanGroupMember,
   type LanGroupMemberId,
   type LanGroupMessage,
+  type LanGroupRequirement,
   type LanGroupTask,
+  lanGroupBoardIndex,
+  lanGroupReviewUnit,
+  lanGroupTaskArchived,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -28,6 +32,14 @@ const HISTORY_MAX_CHARS = 200_000;
 
 // Jobs from before round kinds were kept: every later round was a review sending it back.
 const roundKindOf = (job: LanGroupJob) => job.roundKind ?? (job.round === 0 ? "first" : "returned");
+
+/** The documents the task and what it sits under point to, as plain links. */
+function docLines(job: LanGroupJob): Array<string> {
+  const links = job.docLinks ?? [];
+  return links.length === 0
+    ? []
+    : ["", "Documents:", ...links.map((link) => `- ${link.title}: ${link.url}`)];
+}
 
 function taskLines(task: LanGroupJob["task"]): Array<string> {
   return [
@@ -72,11 +84,13 @@ function reviewPrompt(job: LanGroupJob, work: NonNullable<LanGroupJob["review"]>
       : `You are reviewing work for the LAN group "${job.groupName}". ${job.requestedBy.name} asked for the review.`,
     "",
     ...taskLines(job.task),
+    ...docLines(job),
     "",
     "The work it checks:",
     ...work.flatMap((item) => [
       "",
       `- ${item.title}`,
+      ...(item.taskId === undefined ? [] : [`  Task id: ${item.taskId}`]),
       ...(item.prUrl === null ? [] : [`  Pull request: ${item.prUrl}`]),
       ...(item.branch === null ? [] : [`  Branch: ${item.branch}`]),
       ...(item.summary === null ? [] : [`  What its author said they did: ${item.summary}`]),
@@ -90,7 +104,7 @@ function reviewPrompt(job: LanGroupJob, work: NonNullable<LanGroupJob["review"]>
     "",
     "First fetch the work's branch and look at its latest commit; the work may have changed since this worktree was made. Check the delivered work against each item it should meet: read the changes, and run the project's checks where that helps. Do not change, commit or push anything; you only review.",
     "",
-    "Then give your verdict with the `lan_group_review_verdict` tool: `pass` when the work meets every item, or `return` with a reason that says what is missing, which goes to whoever did the work. If there is nothing you can inspect, return it saying what you need. Then end your turn with a short summary of your verdict.",
+    "Then give your verdict with the `lan_group_review_verdict` tool: `pass` when the work meets every item, or `return` with a reason that says what is missing, which goes to whoever did the work. When only some items fall short, send just those back with `returns` (their task ids and reasons); the others pass. If there is nothing you can inspect, return it saying what you need. Then end your turn with a short summary of your verdict.",
   ].join("\n");
 }
 
@@ -101,6 +115,7 @@ export function jobPrompt(job: LanGroupJob): string {
     `You are taking a task from the LAN group "${job.groupName}". ${job.requestedBy.name} asked for it.`,
     "",
     ...taskLines(job.task),
+    ...docLines(job),
     ...roundLines(job),
     ...(job.baseBranch === null
       ? []
@@ -342,21 +357,23 @@ const COLUMN_NAMES: Record<LanGroupTask["column"], string> = {
 
 /** One line per task on the board: who, where, how far, and what it waits on. */
 function boardLines(
-  tasks: ReadonlyArray<LanGroupTask>,
+  board: {
+    readonly tasks: ReadonlyArray<LanGroupTask>;
+    readonly requirements: ReadonlyArray<LanGroupRequirement>;
+  },
   members: ReadonlyArray<LanGroupMember>,
 ): ReadonlyArray<string> {
-  const live = tasks.filter((task) => (task.archivedAt ?? null) === null);
+  const index = lanGroupBoardIndex(board);
+  const live = board.tasks.filter((task) => !lanGroupTaskArchived(task, index));
   const titleOf = (taskId: string) => live.find((task) => task.id === taskId)?.title ?? taskId;
   return live.map((task) => {
-    const reviewers = live
-      .filter((review) => review.kind === "review" && review.reviews.includes(task.id))
-      .map((review) => actorName(review.assignee, members));
+    const unit = lanGroupReviewUnit(task, index);
+    const reviewers = unit.type === "none" ? [] : [actorName(unit.reviewer, members)];
     const progress = task.progress;
     const parts = [
       `"${quoted(task.title)}"`,
       `assignee: ${actorName(task.assignee, members)}`,
       `column: ${COLUMN_NAMES[task.column]}`,
-      ...(task.kind === "review" ? ["kind: review"] : []),
       ...(progress === null ? [] : [`progress: ${progress.stage}`]),
       ...(progress?.stage === "failed"
         ? [`failure: ${quoted(clip(progress.summary ?? "no reason given", 300))}`]
@@ -396,6 +413,7 @@ export function chatPrompt(input: {
   /** The group's messages before the request, oldest first. */
   readonly history: ReadonlyArray<LanGroupMessage>;
   readonly tasks: ReadonlyArray<LanGroupTask>;
+  readonly requirements: ReadonlyArray<LanGroupRequirement>;
   readonly message: LanGroupMessage;
   /** Whether the request's images come with the prompt, or could not be passed on. */
   readonly images: "attached" | "missing" | "none";
@@ -406,7 +424,7 @@ export function chatPrompt(input: {
     .filter((entry) => entry.id !== message.id)
     .map((entry) => historyLine(entry, members));
   const history = newestHistory(lines);
-  const board = boardLines(input.tasks, members);
+  const board = boardLines(input, members);
   const imageNames = messageImages(message).map((attachment) => attachment.name);
   return [
     `You are the group AI of the team chat "${group.name}".`,

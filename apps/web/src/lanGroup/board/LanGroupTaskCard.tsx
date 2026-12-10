@@ -1,9 +1,13 @@
-import type { LanGroupMember, LanGroupMemberId, LanGroupTask } from "@t3tools/contracts";
+import {
+  type LanGroupMember,
+  type LanGroupMemberId,
+  lanGroupRequirementPath,
+  type LanGroupTask,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
   ArrowRightIcon,
   CheckIcon,
-  ClipboardCheckIcon,
   CornerDownRightIcon,
   ListTodoIcon,
   Undo2Icon,
@@ -49,7 +53,7 @@ export function LanGroupTaskCard({
   const waits = waitTitles(task, byId);
   const action = myTaskAction(task, me, byId);
   const progress = isAiWork(task) && task.progress?.round === task.round ? task.progress : null;
-  const KindIcon = task.kind === "review" ? ClipboardCheckIcon : ListTodoIcon;
+  const requirement = showRequirement ? lanGroupRequirementPath(task.requirementId, byId) : null;
   return (
     <div
       role="button"
@@ -72,17 +76,11 @@ export function LanGroupTaskCard({
         <span className="shrink-0 tabular-nums">
           {gt("Task {number}", { number, $context: "a group board task's number" })}
         </span>
-        {showRequirement && task.requirement !== null ? (
-          <span className="min-w-0 truncate">{task.requirement}</span>
-        ) : null}
+        {requirement !== null ? <span className="min-w-0 truncate">{requirement}</span> : null}
         <span className="flex-1" />
-        <KindIcon
+        <ListTodoIcon
           role="img"
-          aria-label={
-            task.kind === "review"
-              ? gt("Review task", { $context: "a task where a person checks others' work" })
-              : gt("Work task", { $context: "a task where someone does the work" })
-          }
+          aria-label={gt("Work task", { $context: "a task where someone does the work" })}
           className="size-3.5 shrink-0"
         />
       </div>

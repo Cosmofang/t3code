@@ -38,13 +38,11 @@ import {
   canHandToAi,
   canRemove,
   canRetry,
-  canReturnReview,
   canTakeBack,
   indexTasks,
   isMyAi,
   myTaskAction,
   pendingWaitTitles,
-  reviewOf,
   settlesReviewInStead,
   taskChangeAccess,
   waitingTitles,
@@ -83,20 +81,12 @@ export function LanGroupTaskActions({
   const [dialog, setDialog] = useState<"hand-on" | "ai" | "edit" | "delete" | null>(null);
   const { me, members } = snapshot;
   const ownerId = snapshot.group.ownerMemberId;
-  const byId = indexTasks(snapshot.tasks);
+  const byId = indexTasks(snapshot);
   // Editing and deleting happen in the task detail.
   const changeAccess = onSelectTask === undefined ? null : taskChangeAccess(task, me, ownerId);
   const action = myTaskAction(task, me, byId);
-  const mayReview = (entry: LanGroupTask) =>
-    myTaskAction(entry, me, byId) === "review" ||
-    settlesReviewInStead(entry, me, ownerId, byId, members);
-  // The review of work is acted on where the work is shown, too.
-  const linkedReview = task.kind === "work" ? reviewOf(task, byId) : null;
-  const review = mayReview(task)
-    ? task
-    : linkedReview !== null && mayReview(linkedReview)
-      ? linkedReview
-      : null;
+  const review =
+    action === "review" || settlesReviewInStead(task, me, ownerId, byId, members) ? task : null;
   const jobId = lanGroupJobId(task.id, task.round);
   const approval = isMyAi(task, me, ownerId) && pending.some((request) => request.job.id === jobId);
   const retry = canRetry(task, me, ownerId);
@@ -142,24 +132,17 @@ export function LanGroupTaskActions({
             onClick={() =>
               void send(
                 { type: "review.pass", taskId: review.id, expectedRound: review.round },
-                gt("Passed. The task and the work it checked are done."),
+                gt("Passed. The task is done."),
               )
             }
           >
             <CheckIcon />
             {gt("Pass", { $context: "accept the work in a review" })}
           </Button>
-          {canReturnReview(review, byId) ? (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={saving}
-              onClick={() => setReturning(true)}
-            >
-              <Undo2Icon />
-              {gt("Send back with a reason…")}
-            </Button>
-          ) : null}
+          <Button size="xs" variant="outline" disabled={saving} onClick={() => setReturning(true)}>
+            <Undo2Icon />
+            {gt("Send back with a reason…")}
+          </Button>
         </div>
       ) : null}
       {review !== null && returning ? (

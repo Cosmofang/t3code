@@ -258,6 +258,7 @@ const promptFor = (input: Partial<Parameters<typeof chatPrompt>[0]>) =>
     members,
     history: [],
     tasks: [],
+    requirements: [],
     message: said("@群AI 进度怎么样", 100),
     images: "none",
     ...input,
@@ -308,20 +309,22 @@ it("shows the board with assignee, column, progress, failure, waits and reviewer
   const task = (id: string, extra: Partial<LanGroupTask>): LanGroupTask => ({
     id: id as LanGroupTaskId,
     groupId: group.id,
-    requirement: null,
-    draftId: null,
+    requirementId: null,
     title: id,
     details: "",
     acceptanceCriteria: [],
-    kind: "work",
     assignee: { type: "group-ai" },
+    review: { mode: "none" },
     waitsOn: [],
-    reviews: [],
     column: "todo",
     requestedBy: OWNER,
     round: 0,
     returnReason: null,
     progress: null,
+    reviewRound: 0,
+    reviewProgress: null,
+    order: 0,
+    docLinks: [],
     sourceMessageId: null,
     createdAt: "2026-12-04T01:00:00.000Z",
     updatedAt: "2026-12-04T01:00:00.000Z",
@@ -332,6 +335,7 @@ it("shows the board with assignee, column, progress, failure, waits and reviewer
     tasks: [
       task("改导出代码", {
         column: "doing",
+        review: { mode: "reviewer", reviewer: { type: "member", memberId: OWNER } },
         progress: {
           round: 0,
           stage: "failed",
@@ -344,10 +348,8 @@ it("shows the board with assignee, column, progress, failure, waits and reviewer
           updatedAt: "2026-12-04T01:00:00.000Z",
         },
       }),
-      task("验收导出", {
-        kind: "review",
+      task("写导出说明", {
         assignee: { type: "member", memberId: OWNER },
-        reviews: ["改导出代码" as LanGroupTaskId],
         waitsOn: ["改导出代码" as LanGroupTaskId],
       }),
       task("补测试", {
@@ -411,6 +413,39 @@ const JOB: LanGroupJob = {
   roundKind: "first",
   offeredAt: "2026-12-04T01:00:00.000Z",
 };
+
+it("lists the task's documents, and names each item a review may send back", () => {
+  assert.notInclude(jobPrompt(JOB), "Documents:");
+  const withDocs = {
+    ...JOB,
+    docLinks: [
+      { title: "需求文档", url: "https://example.invalid/prd" },
+      { title: "测试用例", url: "https://example.invalid/cases" },
+    ],
+  };
+  assert.include(
+    jobPrompt(withDocs),
+    "Documents:\n- 需求文档: https://example.invalid/prd\n- 测试用例: https://example.invalid/cases",
+  );
+  const review = {
+    ...withDocs,
+    review: [
+      {
+        taskId: "task-tests" as LanGroupJob["taskId"],
+        title: "补导出测试",
+        details: "",
+        acceptanceCriteria: [],
+        prUrl: null,
+        branch: null,
+        summary: null,
+      },
+    ],
+  };
+  const prompt = jobPrompt(review);
+  assert.include(prompt, "Task id: task-tests");
+  assert.include(prompt, "https://example.invalid/prd");
+  assert.include(prompt, "`returns`");
+});
 
 it("says by round kind why a round started, and never calls a retry sent back", () => {
   assert.notInclude(jobPrompt(JOB), "round");

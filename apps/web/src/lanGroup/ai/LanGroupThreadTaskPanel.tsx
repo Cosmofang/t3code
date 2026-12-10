@@ -1,11 +1,13 @@
-import type {
-  LanGroupAiRequest,
-  LanGroupId,
-  LanGroupJob,
-  LanGroupMemberId,
-  LanGroupSnapshot,
-  LanGroupTask,
-  ScopedThreadRef,
+import {
+  type LanGroupAiRequest,
+  lanGroupBoardIndex,
+  type LanGroupId,
+  type LanGroupJob,
+  type LanGroupMemberId,
+  lanGroupRequirementPath,
+  type LanGroupSnapshot,
+  type LanGroupTask,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { type ReactNode, useState } from "react";
@@ -128,13 +130,12 @@ function TaskBody({
         ? gt("Handed out by the group AI")
         : gt("Handed out by {name}'s AI", { name: nameOf(dispatchedBy.memberId) });
   const progress = task.progress?.round === task.round ? task.progress : null;
+  const requirement = lanGroupRequirementPath(task.requirementId, lanGroupBoardIndex(snapshot));
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
         <p className="truncate text-2xs text-muted-foreground">
-          {task.requirement === null
-            ? snapshot.group.name
-            : `${snapshot.group.name} · ${task.requirement}`}
+          {requirement === null ? snapshot.group.name : `${snapshot.group.name} · ${requirement}`}
         </p>
         <h2 className="mt-1 text-base leading-6 font-semibold break-words text-foreground">
           {task.title}

@@ -176,12 +176,19 @@ export const layer = McpToolAccess.toLayer(LanGroupToolkit, {
         return yield* refuse("This thread's LAN group task is work, not a review.");
       }
       const reason = input.reason ?? "";
-      if (input.verdict === "return" && reason === "") {
+      const returns = input.returns ?? [];
+      if (input.verdict === "return" && reason === "" && returns.length === 0) {
         return yield* refuse("Say in `reason` what is missing, so the work can be fixed.");
       }
       const uplink = yield* LanGroupUplink;
       yield* uplink
-        .send(job.groupId, { type: "job.review", jobId: job.id, verdict: input.verdict, reason })
+        .send(job.groupId, {
+          type: "job.review",
+          jobId: job.id,
+          verdict: input.verdict,
+          reason,
+          ...(returns.length === 0 ? {} : { returns }),
+        })
         .pipe(Effect.mapError((error) => refuse(error.message)));
       return {};
     }),

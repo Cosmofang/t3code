@@ -1,43 +1,50 @@
-import type {
-  BoardColumn,
-  LanGroupAiRef,
-  LanGroupAiRequest,
-  LanGroupAssignee,
-  LanGroupDraftId,
-  LanGroupJobId,
-  LanGroupJobStage,
-  LanGroupMember,
-  LanGroupMemberId,
-  LanGroupSnapshot,
-  LanGroupTask,
-  LanGroupTaskChangeId,
-  LanGroupTaskId,
+import {
+  type BoardColumn,
+  LAN_GROUP_HOST_PREFIX,
+  type LanGroupAiRef,
+  type LanGroupAiRequest,
+  type LanGroupAssignee,
+  lanGroupBoardIndex,
+  type LanGroupBoardIndex,
+  type LanGroupDraftId,
+  type LanGroupJobId,
+  type LanGroupJobStage,
+  type LanGroupMember,
+  type LanGroupMemberId,
+  lanGroupRequirementPath,
+  lanGroupReviewOpen,
+  lanGroupReviewUnit,
+  type LanGroupSnapshot,
+  type LanGroupTask,
+  lanGroupTaskArchived,
+  type LanGroupTaskChangeId,
+  type LanGroupTaskId,
+  lanGroupTaskWaits,
 } from "@t3tools/contracts";
-import { LAN_GROUP_HOST_PREFIX } from "@t3tools/contracts";
 
 import { BOARD_COLUMN_ORDER } from "../../components/board/board.logic";
 
 /**
  * What the group board tab shows, worked out from the snapshot. The host decides every move;
- * these only mirror its rules (apps/server/src/lanGroup/board/rules.ts) to offer the right
- * buttons.
+ * these only mirror its rules (apps/server/src/lanGroup/board/rules.ts, and the shared helpers in
+ * @t3tools/contracts) to offer the right buttons.
  */
-export type TaskById = ReadonlyMap<string, LanGroupTask>;
+export type TaskById = LanGroupBoardIndex;
 
-export const indexTasks = (tasks: ReadonlyArray<LanGroupTask>): TaskById =>
-  new Map(tasks.map((task) => [task.id, task]));
+export const indexTasks = (
+  snapshot: Pick<LanGroupSnapshot, "tasks" | "requirements" | "members">,
+): TaskById => lanGroupBoardIndex(snapshot);
 
-export const isAiWork = (task: LanGroupTask) =>
-  task.kind === "work" && task.assignee.type !== "member";
+export const isAiWork = (task: LanGroupTask) => task.assignee.type !== "member";
 
-/** Each column's tasks, in the order they went onto the board. */
+/** Each column's tasks, in their order within their parent, then the order they came on. */
 export function tasksByColumn(
   tasks: ReadonlyArray<LanGroupTask>,
 ): Record<BoardColumn, Array<LanGroupTask>> {
   const columns = Object.fromEntries(
     BOARD_COLUMN_ORDER.map((column) => [column, [] as Array<LanGroupTask>]),
   ) as Record<BoardColumn, Array<LanGroupTask>>;
-  for (const task of tasks) columns[task.column].push(task);
+  for (const task of [...tasks].sort((a, b) => a.order - b.order)) columns[task.column].push(task);
   return columns;
 }
 
@@ -47,10 +54,13 @@ export function taskNumbers(tasks: ReadonlyArray<LanGroupTask>): ReadonlyMap<str
 }
 
 /** The requirement every task belongs to, when they share one; the board's heading. */
-export function sharedRequirement(tasks: ReadonlyArray<LanGroupTask>): string | null {
-  const requirements = new Set(tasks.map((task) => task.requirement));
+export function sharedRequirement(
+  tasks: ReadonlyArray<LanGroupTask>,
+  byId: TaskById,
+): string | null {
+  const requirements = new Set(tasks.map((task) => task.requirementId));
   const [only] = requirements;
-  return requirements.size === 1 && only !== undefined ? only : null;
+  return requirements.size === 1 && only !== undefined ? lanGroupRequirementPath(only, byId) : null;
 }
 
 type AssigneeView =
@@ -72,56 +82,57 @@ export function assigneeView(
     : { kind: "member-ai", name, isMe };
 }
 
-/**
- * Whether what a task waits on lets it go ahead, as the host decides it: a review may go ahead
- * once the work it checks waits for review; everything else needs its waits done.
- */
-function waitsMet(task: LanGroupTask, byId: TaskById): boolean {
-  const waitsDone = task.waitsOn.every((id) => {
-    const other = byId.get(id);
-    if (other === undefined || other.column === "done") return true;
-    return task.kind === "review" && task.reviews.includes(id) && other.column === "review";
-  });
-  if (!waitsDone) return false;
-  if (task.kind !== "review") return true;
-  return task.reviews.every((id) => {
-    const other = byId.get(id);
-    return other === undefined || other.column === "review" || other.column === "done";
-  });
-}
-
-/** The titles of the tasks this one waits on that have not let it go yet. */
+/** The titles of the tasks and requirements this one waits on that have not let it go yet. */
 export function pendingWaitTitles(task: LanGroupTask, byId: TaskById): Array<string> {
-  if (task.column === "done" || waitsMet(task, byId)) return [];
-  const ids =
-    task.kind === "review" ? [...new Set([...task.waitsOn, ...task.reviews])] : task.waitsOn;
-  return ids.flatMap((id) => {
-    const other = byId.get(id);
-    if (other === undefined || other.column === "done") return [];
-    if (task.kind === "review" && task.reviews.includes(id) && other.column === "review") return [];
-    return [other.title];
+  if (task.column === "done") return [];
+  return lanGroupTaskWaits(task, byId).flatMap((wait) => {
+    const title =
+      wait.type === "task"
+        ? byId.tasks.get(wait.taskId)?.title
+        : byId.requirements.get(wait.requirementId)?.title;
+    return title === undefined ? [] : [title];
   });
 }
 
 /** The titles of every task this one waits on, as its card lists them. */
 export function waitTitles(task: LanGroupTask, byId: TaskById): Array<string> {
   return task.waitsOn.flatMap((id) => {
-    const other = byId.get(id);
+    const other = byId.tasks.get(id);
     return other === undefined ? [] : [other.title];
   });
 }
 
-/** What I can do on a task now: complete my own task, or pass or return my review. */
+/** The reviewer of a delivered task once everything reviewed with it is delivered too. */
+function openReviewer(task: LanGroupTask, byId: TaskById): LanGroupAssignee | null {
+  if (task.column !== "review" || lanGroupTaskArchived(task, byId)) return null;
+  const unit = lanGroupReviewUnit(task, byId);
+  return unit.type !== "none" && lanGroupReviewOpen(unit, byId) ? unit.reviewer : null;
+}
+
+/** What I can do on a task now: complete my own task, or pass or return it as its reviewer. */
 export function myTaskAction(
   task: LanGroupTask,
   me: LanGroupMemberId,
   byId: TaskById,
 ): "complete" | "review" | null {
-  // Work waiting for its review is delivered; the review settles it.
-  if (task.column === "done" || (task.kind === "work" && task.column === "review")) return null;
+  const reviewer = openReviewer(task, byId);
+  if (reviewer !== null) {
+    return reviewer.type === "member" && reviewer.memberId === me ? "review" : null;
+  }
+  if (task.column !== "todo" || lanGroupTaskArchived(task, byId)) return null;
   if (task.assignee.type !== "member" || task.assignee.memberId !== me) return null;
-  if (!waitsMet(task, byId)) return null;
-  return task.kind === "review" ? "review" : "complete";
+  return lanGroupTaskWaits(task, byId).length === 0 ? "complete" : null;
+}
+
+/** Who asked for what a review settles: the task's requester, or the requirement's. */
+function reviewRequesters(task: LanGroupTask, byId: TaskById): Array<LanGroupMemberId> {
+  const unit = lanGroupReviewUnit(task, byId);
+  if (unit.type === "task") return [byId.tasks.get(unit.taskId)?.requestedBy ?? task.requestedBy];
+  if (unit.type === "requirement") {
+    const requirement = byId.requirements.get(unit.requirementId);
+    return requirement === undefined ? [] : [requirement.requestedBy, requirement.ownerId];
+  }
+  return [];
 }
 
 /**
@@ -135,29 +146,19 @@ export function settlesReviewInStead(
   byId: TaskById,
   members: ReadonlyArray<LanGroupMember>,
 ): boolean {
-  const assignee = task.assignee;
+  const reviewer = openReviewer(task, byId);
   return (
-    task.kind === "review" &&
-    (assignee.type !== "member" || !members.some((member) => member.id === assignee.memberId)) &&
-    task.column === "review" &&
-    (me === ownerId || me === task.requestedBy) &&
-    waitsMet(task, byId)
+    reviewer !== null &&
+    (reviewer.type !== "member" || !members.some((member) => member.id === reviewer.memberId)) &&
+    (me === ownerId || reviewRequesters(task, byId).includes(me))
   );
-}
-
-/** Whether "return with a reason" applies: work still on the board goes back. */
-export function canReturnReview(review: LanGroupTask, byId: TaskById): boolean {
-  return review.reviews.some((id) => {
-    const other = byId.get(id);
-    return other !== undefined && other.kind === "work" && !isRemoved(other);
-  });
 }
 
 /** The stage the AI reported for the task's current round, if it reported one. */
 export const currentStage = (task: LanGroupTask): LanGroupJobStage | null =>
   task.progress !== null && task.progress.round === task.round ? task.progress.stage : null;
 
-export const isRemoved = (task: LanGroupTask) => task.archivedAt != null;
+const isRemoved = (task: LanGroupTask) => task.archivedAt != null;
 
 /** Who acts on a task next, as its card and detail say it. */
 export type NextStep =
@@ -176,35 +177,48 @@ export type NextStep =
 const assigneeMemberId = (task: LanGroupTask) =>
   task.assignee.type === "group-ai" ? null : task.assignee.memberId;
 
-const reviewStep = (review: LanGroupTask | null): NextStep =>
-  review !== null && review.assignee.type !== "member"
-    ? { kind: "ai-review" }
-    : { kind: "review", reviewer: review === null ? null : assigneeMemberId(review) };
+/** The AI reviewer's stage for the current review round of what a task is reviewed with. */
+function reviewStage(task: LanGroupTask, byId: TaskById): LanGroupJobStage | null {
+  const unit = lanGroupReviewUnit(task, byId);
+  const subject =
+    unit.type === "task"
+      ? byId.tasks.get(unit.taskId)
+      : unit.type === "requirement"
+        ? byId.requirements.get(unit.requirementId)
+        : undefined;
+  if (subject === undefined) return null;
+  const progress = subject.reviewProgress;
+  return progress !== null && progress.round === subject.reviewRound ? progress.stage : null;
+}
 
-/** An AI's review once the work waits for it; its requester settles one its AI ended undecided. */
-function aiReviewStep(review: LanGroupTask, ownerId: LanGroupMemberId): NextStep {
-  switch (currentStage(review)) {
+/** Delivered work's reviewer; its requester settles an AI's review that ended undecided. */
+function reviewStep(task: LanGroupTask, byId: TaskById, ownerId: LanGroupMemberId): NextStep {
+  const unit = lanGroupReviewUnit(task, byId);
+  if (unit.type === "none") return { kind: "done" };
+  const reviewer = unit.reviewer;
+  if (reviewer.type === "member") return { kind: "review", reviewer: reviewer.memberId };
+  if (!lanGroupReviewOpen(unit, byId)) return { kind: "ai-review" };
+  switch (reviewStage(task, byId)) {
     case "failed":
       return { kind: "failed" };
     case "declined":
       return { kind: "declined" };
     case "waiting-approval":
-      return { kind: "approve", approver: assigneeMemberId(review) ?? ownerId };
+      return {
+        kind: "approve",
+        approver: reviewer.type === "member-ai" ? reviewer.memberId : ownerId,
+      };
     case "awaiting-review":
-      return { kind: "review", reviewer: review.requestedBy };
+      return { kind: "review", reviewer: reviewRequesters(task, byId)[0] ?? null };
     default:
       return { kind: "ai-review" };
   }
 }
 
 export function nextStep(task: LanGroupTask, byId: TaskById, ownerId: LanGroupMemberId): NextStep {
-  if (isRemoved(task)) return { kind: "removed" };
+  if (lanGroupTaskArchived(task, byId)) return { kind: "removed" };
   if (task.column === "done") return { kind: "done" };
-  if (task.kind === "review") {
-    if (task.column !== "review") return { kind: "waits", titles: pendingWaitTitles(task, byId) };
-    return task.assignee.type === "member" ? reviewStep(task) : aiReviewStep(task, ownerId);
-  }
-  if (task.column === "review") return reviewStep(reviewOf(task, byId));
+  if (task.column === "review") return reviewStep(task, byId, ownerId);
   if (!isAiWork(task)) {
     const waiting = pendingWaitTitles(task, byId);
     return waiting.length > 0
@@ -221,12 +235,6 @@ export function nextStep(task: LanGroupTask, byId: TaskById, ownerId: LanGroupMe
   }
   return { kind: "ai" };
 }
-
-/** The review task still on the board that checks this work, if one does. */
-export const reviewOf = (task: LanGroupTask, byId: TaskById): LanGroupTask | null =>
-  [...byId.values()].find(
-    (entry) => entry.kind === "review" && !isRemoved(entry) && entry.reviews.includes(task.id),
-  ) ?? null;
 
 /** Whether the task's AI runs on my machine: my own AI, or the group AI when I own the group. */
 export const isMyAi = (task: LanGroupTask, me: LanGroupMemberId, ownerId: LanGroupMemberId) =>
@@ -271,10 +279,7 @@ export function canRemove(
     !isRemoved(task) &&
     endedUndone(task) &&
     (me === ownerId || me === task.requestedBy) &&
-    ![...byId.values()].some(
-      (other) =>
-        !isRemoved(other) && (other.waitsOn.includes(task.id) || other.reviews.includes(task.id)),
-    )
+    waitingTitles(task, byId).length === 0
   );
 }
 
@@ -294,19 +299,16 @@ export function taskChangeAccess(
   return task.progress?.round === task.round && task.progress.accepted === true ? null : "any";
 }
 
-/** The titles of the tasks on the board that wait on this one or review it. */
+/** The titles of the tasks on the board that wait on this one. */
 export const waitingTitles = (task: LanGroupTask, byId: TaskById) =>
-  [...byId.values()].flatMap((other) =>
-    other.id !== task.id &&
-    !isRemoved(other) &&
-    (other.waitsOn.includes(task.id) || other.reviews.includes(task.id))
+  [...byId.tasks.values()].flatMap((other) =>
+    other.id !== task.id && !lanGroupTaskArchived(other, byId) && other.waitsOn.includes(task.id)
       ? [other.title]
       : [],
   );
 
-/** Whether I can hand my own task to an AI: a person's open work task for me. */
+/** Whether I can hand my own task to an AI: a person's open task for me. */
 export const canHandToAi = (task: LanGroupTask, me: LanGroupMemberId) =>
-  task.kind === "work" &&
   task.assignee.type === "member" &&
   task.assignee.memberId === me &&
   task.column !== "done" &&
@@ -389,20 +391,18 @@ export type TodoItem =
 
 /**
  * What waits for me in this group: jobs my machine waits for my yes on, AI requests and task
- * changes I am asked to settle, reviews ready for me, drafts I as the owner confirm, and my own
- * tasks that can start.
+ * changes I am asked to settle, delivered work I review, drafts I as the owner confirm, and my
+ * own tasks that can start.
  */
 export function todoItems(
   snapshot: LanGroupSnapshot,
   pendingRequests: ReadonlyArray<LanGroupAiRequest>,
 ): ReadonlyArray<TodoItem> {
-  const byId = indexTasks(snapshot.tasks);
-  const open = snapshot.tasks.filter((task) => !isRemoved(task));
-  const isMine = (task: LanGroupTask) =>
-    task.assignee.type === "member" && task.assignee.memberId === snapshot.me;
+  const byId = indexTasks(snapshot);
+  const open = snapshot.tasks.filter((task) => !lanGroupTaskArchived(task, byId));
   return [
     ...pendingRequests.flatMap((request): Array<TodoItem> => {
-      const task = byId.get(request.job.taskId);
+      const task = byId.tasks.get(request.job.taskId);
       return request.job.groupId === snapshot.group.id &&
         task !== undefined &&
         task.round === request.job.round &&
@@ -418,7 +418,7 @@ export function todoItems(
               taskId: request.taskId,
               jobId: request.jobId,
               requestId: request.requestId,
-              title: byId.get(request.taskId)?.title ?? request.title,
+              title: byId.tasks.get(request.taskId)?.title ?? request.title,
             },
           ]
         : [],
@@ -430,13 +430,13 @@ export function todoItems(
               kind: "change",
               taskId: proposal.taskId,
               proposalId: proposal.id,
-              title: byId.get(proposal.taskId)?.title ?? proposal.before.title,
+              title: byId.tasks.get(proposal.taskId)?.title ?? proposal.before.title,
             },
           ]
         : [],
     ),
     ...open.flatMap((task): Array<TodoItem> =>
-      task.kind === "review" && isMine(task) && task.column === "review"
+      myTaskAction(task, snapshot.me, byId) === "review"
         ? [{ kind: "review", taskId: task.id, title: task.title }]
         : [],
     ),
@@ -467,8 +467,9 @@ export interface MyTurn {
 
 export function myTurns(snapshot: LanGroupSnapshot): ReadonlyArray<MyTurn> {
   const { me } = snapshot;
+  const byId = indexTasks(snapshot);
   return snapshot.tasks.flatMap((task): Array<MyTurn> => {
-    if (isRemoved(task)) return [];
+    if (lanGroupTaskArchived(task, byId)) return [];
     if (
       isAiWork(task) &&
       currentStage(task) === "waiting-approval" &&
@@ -478,8 +479,7 @@ export function myTurns(snapshot: LanGroupSnapshot): ReadonlyArray<MyTurn> {
     ) {
       return [{ key: `approve:${task.id}:${task.round}`, kind: "approve" as const, task }];
     }
-    const mine = task.assignee.type === "member" && task.assignee.memberId === me;
-    return task.kind === "review" && mine && task.column === "review"
+    return myTaskAction(task, me, byId) === "review"
       ? [
           {
             key: `review:${task.id}:${task.round}:${task.updatedAt}`,
