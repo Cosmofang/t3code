@@ -1,5 +1,6 @@
-import type { BoardTaskStep } from "@t3tools/contracts";
+import type { BoardColumn, BoardTaskStep } from "@t3tools/contracts";
 import { useGT } from "gt-react";
+import type { ReactNode } from "react";
 import {
   BotIcon,
   ClipboardCheckIcon,
@@ -14,6 +15,7 @@ import { cn } from "../../lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { daysUntil } from "./board.logic";
 import type { RequirementProgress, TodayAction } from "./boardTasks.logic";
+import { BOARD_COLUMN_DOT } from "./useBoardColumnLabels";
 
 /**
  * The board's marks, one look everywhere: a due date as a chip (red with a warning sign once late,
@@ -143,6 +145,55 @@ export const ACTION_TINT: Record<TodayAction, string> = {
 
 /** Tasks waiting on others: an outline only, the same dashed mark everywhere. */
 export const WAITING_SWATCH = "border border-dashed border-muted-foreground/60";
+
+/** A toggle above the board that narrows what it shows. */
+export function FilterChip({
+  active,
+  onClick,
+  children,
+}: {
+  readonly active: boolean;
+  readonly onClick: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn(
+        "flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-border px-2.5 text-xs whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        active && "bg-secondary text-foreground",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** A column's name after its dot, with its count; `children` adds a note after the count. */
+export function BoardColumnHeader({
+  column,
+  label,
+  count,
+  children,
+}: {
+  readonly column: BoardColumn;
+  readonly label: string;
+  readonly count: number;
+  readonly children?: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 px-0.5 text-xs font-medium whitespace-nowrap">
+      <span aria-hidden className={cn("size-2 shrink-0 rounded-full", BOARD_COLUMN_DOT[column])} />
+      {label}
+      <span className="rounded-full bg-secondary px-1.5 text-2xs font-normal text-muted-foreground tabular-nums">
+        {count}
+      </span>
+      {children}
+    </div>
+  );
+}
 
 /** A requirement's tasks as one thin bar: done, doing, ready, then waiting. */
 export function ProgressBar({

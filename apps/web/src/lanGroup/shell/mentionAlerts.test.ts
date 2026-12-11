@@ -60,6 +60,7 @@ const view = (messages: LanGroupMessage[], lastSeq: number, readSeq = 0): LanGro
     me,
     members: [],
     messages,
+    requirements: [],
     tasks: [],
     drafts: [],
     lastSeq,

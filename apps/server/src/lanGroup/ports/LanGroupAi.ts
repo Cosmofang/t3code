@@ -1,4 +1,5 @@
 import type {
+  LanGroupAiAction,
   LanGroupCommand,
   LanGroupCommandResult,
   LanGroupEmptyResult,
@@ -13,7 +14,6 @@ import type {
   LanGroupPersonalAiSettings,
   LanGroupPersonalAiState,
   LanGroupTaskChangeProposal,
-  LanGroupWorkPlan,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
@@ -84,6 +84,7 @@ export class LanGroupTaskChanges extends Context.Service<
         readonly groupId: LanGroupId;
         readonly memberId: LanGroupMemberId;
         readonly isOwner: boolean;
+        readonly requestId?: string;
       },
       command: LanGroupTaskChangeCommand,
     ) => Effect.Effect<LanGroupCommandResult, LanGroupError>;
@@ -128,17 +129,36 @@ export class LanGroupAiChat extends Context.Service<
   LanGroupAiChat,
   {
     /**
-     * Host: a person's message was posted. Answers what it asks of the group AI (a reply, or a
-     * task draft) and turns "@某人的AI ..." into a task. Never called for AI or system messages.
+     * Host: a person's message was posted. When it @s the group AI, answers it: a reply, a task
+     * draft, or board changes made for the sender. Other messages, and AI or system ones, start
+     * nothing here.
      */
-    readonly onHumanMessage: (
-      groupId: LanGroupId,
-      message: LanGroupMessage,
-      /** The work plan the sender confirmed: its steps become the tasks instead. */
-      workPlan?: LanGroupWorkPlan,
-    ) => Effect.Effect<void>;
+    readonly onHumanMessage: (groupId: LanGroupId, message: LanGroupMessage) => Effect.Effect<void>;
   }
 >()("t3/lanGroup/ports/LanGroupAi/LanGroupAiChat") {}
+
+export type LanGroupAiActionCommand = Extract<
+  LanGroupCommand,
+  { readonly type: "ai-action.apply" | "ai-action.cancel" | "ai-action.undo" }
+>;
+
+/**
+ * Host: the group AI's board-change cards (`../ai/actions.ts`). A click runs the card's
+ * operations through dispatch as the member who clicked, so their own permissions apply.
+ */
+export class LanGroupAiActions extends Context.Service<
+  LanGroupAiActions,
+  {
+    readonly handleCommand: (
+      caller: { readonly groupId: LanGroupId; readonly memberId: LanGroupMemberId },
+      command: LanGroupAiActionCommand,
+    ) => Effect.Effect<LanGroupCommandResult, LanGroupError>;
+    /** Pending and recently settled cards, for the snapshot. */
+    readonly list: (
+      groupId: LanGroupId,
+    ) => Effect.Effect<ReadonlyArray<LanGroupAiAction>, LanGroupError>;
+  }
+>()("t3/lanGroup/ports/LanGroupAi/LanGroupAiActions") {}
 
 export class LanGroupPersonalAi extends Context.Service<
   LanGroupPersonalAi,

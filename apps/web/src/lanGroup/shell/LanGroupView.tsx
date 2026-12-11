@@ -15,6 +15,7 @@ import { cn } from "../../lib/utils";
 import { LanGroupBoardTab } from "../board/LanGroupBoardTab";
 import { LanGroupTodoBar } from "../board/LanGroupTodoBar";
 import type { LanGroupViewState } from "../client/reduce";
+import type { LanGroupBoardSelection } from "../slots";
 import { LanGroupChat } from "./LanGroupChat";
 import { LanGroupMembersPanel } from "./LanGroupMembersPanel";
 import { LanGroupSettingsTab } from "./LanGroupSettingsTab";
@@ -95,7 +96,7 @@ export function LanGroupView({
 }) {
   const gt = useGT();
   const [tab, setTab] = useState<LanGroupTab>("chat");
-  const [selectedTaskId, setSelectedTaskId] = useState<LanGroupTaskId | null>(null);
+  const [selected, setSelected] = useState<LanGroupBoardSelection | null>(null);
   // A message asked for from a notification: open the chat at it, once per request.
   const focusRequest = useSyncExternalStore(subscribeMessageFocus, readMessageFocus, () => null);
   const [focus, setFocus] = useState<{ messageId: LanGroupMessageId; token: number } | null>(null);
@@ -150,10 +151,11 @@ export function LanGroupView({
   }
 
   const isOwner = snapshot.me === snapshot.group.ownerMemberId;
-  const openTask = (taskId: LanGroupTaskId) => {
-    setSelectedTaskId(taskId);
+  const openOnBoard = (selection: LanGroupBoardSelection) => {
+    setSelected(selection);
     setTab("board");
   };
+  const openTask = (taskId: LanGroupTaskId) => openOnBoard({ type: "task", taskId });
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-4">
@@ -206,7 +208,7 @@ export function LanGroupView({
           </Alert>
         </div>
       ) : null}
-      <LanGroupTodoBar groupId={groupId} snapshot={snapshot} onOpenTask={openTask} />
+      <LanGroupTodoBar groupId={groupId} snapshot={snapshot} onOpen={openOnBoard} />
       {tab === "chat" ? (
         <div className="flex min-h-0 flex-1">
           <LanGroupChat
@@ -223,8 +225,8 @@ export function LanGroupView({
           <LanGroupBoardTab
             groupId={groupId}
             view={view}
-            selectedTaskId={selectedTaskId}
-            onSelectTask={setSelectedTaskId}
+            selected={selected}
+            onSelect={setSelected}
           />
         </div>
       ) : (

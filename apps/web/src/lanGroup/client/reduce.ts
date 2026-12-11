@@ -63,12 +63,28 @@ export function applyLanGroupStreamItem(
         ...state,
         snapshot: { ...next, messages: upsertBy(next.messages, event.message).toSorted(bySeq) },
       };
+    case "requirement.upserted":
+      return {
+        ...state,
+        snapshot: { ...next, requirements: upsertBy(next.requirements, event.requirement) },
+      };
     case "task.upserted":
       return { ...state, snapshot: { ...next, tasks: upsertBy(next.tasks, event.task) } };
     case "draft.upserted":
       return { ...state, snapshot: { ...next, drafts: upsertBy(next.drafts, event.draft) } };
     case "read.updated":
       return { ...state, snapshot: { ...next, readSeq: Math.max(next.readSeq, event.readSeq) } };
+    case "reads.updated": {
+      const moved = new Map(event.reads.map((read) => [read.memberId, read.readSeq]));
+      // Read positions only go forward; a late event never moves one back.
+      const members = next.members.map((member) => {
+        const readSeq = moved.get(member.id);
+        return readSeq === undefined || readSeq <= (member.readSeq ?? 0)
+          ? member
+          : { ...member, readSeq };
+      });
+      return { ...state, snapshot: { ...next, members } };
+    }
     case "you.removed":
       return { ...state, snapshot: next, removed: true };
     case "job-request.upserted": {
@@ -89,6 +105,11 @@ export function applyLanGroupStreamItem(
       return {
         ...state,
         snapshot: { ...next, taskChanges: upsertBy(next.taskChanges ?? [], event.proposal) },
+      };
+    case "ai-action.upserted":
+      return {
+        ...state,
+        snapshot: { ...next, aiActions: upsertBy(next.aiActions ?? [], event.action) },
       };
     case "job.offered":
     case "job.withdrawn":

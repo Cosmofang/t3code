@@ -7,7 +7,7 @@ import {
   type LanGroupId,
   type LanGroupMemberId,
   type LanGroupMessage,
-  type LanGroupTask,
+  type LanGroupAssignee,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -35,9 +35,9 @@ const unavailable = (cause: unknown) =>
         code: "unavailable",
       });
 
-/** The AI a task is for, as a message author; null for a person's task. */
-const aiActorOf = (task: LanGroupTask): LanGroupActor | null =>
-  task.assignee.type === "member" ? null : task.assignee;
+/** The AI a job is for, as a message author; null for a person. */
+const aiActorOf = (assignee: LanGroupAssignee): LanGroupActor | null =>
+  assignee.type === "member" ? null : assignee;
 
 /**
  * What an AI at work waits on a person for, mirrored into the group, on the host: the machine
@@ -52,13 +52,13 @@ export const makeJobRequests = Effect.gen(function* () {
   const board = yield* LanGroupBoard;
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
-  /** The member whose machine runs the task's AI: the owner's for the group AI. */
+  /** The member whose machine runs the AI: the owner's for the group AI. */
   const runnerOf = Effect.fn("LanGroupJobRequests.runnerOf")(function* (
     groupId: LanGroupId,
-    task: LanGroupTask,
+    assignee: LanGroupAssignee,
   ) {
-    if (task.assignee.type === "member-ai") return task.assignee.memberId;
-    if (task.assignee.type === "group-ai") return yield* bus.ownerMemberId(groupId);
+    if (assignee.type === "member-ai") return assignee.memberId;
+    if (assignee.type === "group-ai") return yield* bus.ownerMemberId(groupId);
     return null;
   });
 
@@ -86,9 +86,9 @@ export const makeJobRequests = Effect.gen(function* () {
     groupId: LanGroupId,
     sent: LanGroupJobRequest,
   ) {
-    const task = yield* board.getTask(groupId, sent.taskId);
-    const ai = aiActorOf(task);
-    if (ai === null || !sent.jobId.startsWith(`${task.id}#`)) {
+    // A work job's task, or the task or requirement a review job is about.
+    const ai = aiActorOf(yield* board.jobAssignee(groupId, sent.taskId));
+    if (ai === null || !sent.jobId.startsWith(`${sent.taskId}#`)) {
       return yield* new LanGroupError({
         message: "That request is not about this task's AI job.",
         code: "invalid",
@@ -153,8 +153,7 @@ export const makeJobRequests = Effect.gen(function* () {
         code: "invalid",
       });
     }
-    const task = yield* board.getTask(groupId, request.taskId);
-    const runner = yield* runnerOf(groupId, task);
+    const runner = yield* runnerOf(groupId, yield* board.jobAssignee(groupId, request.taskId));
     const name = yield* nameOf(groupId, memberId);
     if (runner === null || name === null) {
       return yield* new LanGroupError({
@@ -219,7 +218,7 @@ export const makeJobRequests = Effect.gen(function* () {
       const replied = yield* bus.getMessage(groupId, message.replyTo);
       if (replied?.card?.type !== "task-progress") return;
       const task = yield* board.getTask(groupId, replied.card.taskId);
-      const runner = yield* runnerOf(groupId, task);
+      const runner = yield* runnerOf(groupId, task.assignee);
       if (runner === null) return;
       // Only while this round's AI is at work: a reply to a card of finished, failed or waiting
       // work stays in the chat, and starting it again goes through retry and the AI's rules.

@@ -62,7 +62,7 @@ interface LinkRow {
 
 interface Link {
   readonly groupId: LanGroupId;
-  readonly row: LinkRow;
+  row: LinkRow;
   snapshot: LanGroupSnapshot | null;
   connection: LanGroupConnectionState;
   readonly items: PubSub.PubSub<LanGroupStreamItem>;
@@ -233,7 +233,7 @@ const upsertBy = <T extends { readonly id: string }>(items: ReadonlyArray<T>, ne
 };
 
 /** The snapshot with one more event applied, as the web reducer does. */
-const applyEvent = (
+export const applyEvent = (
   snapshot: LanGroupSnapshot,
   envelope: LanGroupEventEnvelope,
 ): LanGroupSnapshot => {
@@ -252,12 +252,27 @@ const applyEvent = (
         ...next,
         messages: upsertBy(next.messages, event.message).toSorted((a, b) => a.seq - b.seq),
       };
+    case "requirement.upserted":
+      return { ...next, requirements: upsertBy(next.requirements, event.requirement) };
     case "task.upserted":
       return { ...next, tasks: upsertBy(next.tasks, event.task) };
     case "draft.upserted":
       return { ...next, drafts: upsertBy(next.drafts, event.draft) };
     case "read.updated":
       return { ...next, readSeq: Math.max(next.readSeq, event.readSeq) };
+    case "reads.updated": {
+      const moved = new Map(event.reads.map((read) => [read.memberId, read.readSeq]));
+      return {
+        ...next,
+        // Read positions only go forward; a late event never moves one back.
+        members: next.members.map((member) => {
+          const readSeq = moved.get(member.id);
+          return readSeq === undefined || readSeq <= (member.readSeq ?? 0)
+            ? member
+            : { ...member, readSeq };
+        }),
+      };
+    }
     case "job-request.upserted": {
       const same = (request: LanGroupJobRequest) =>
         request.jobId === event.request.jobId && request.requestId === event.request.requestId;
@@ -269,6 +284,8 @@ const applyEvent = (
           : [...requests, event.request],
       };
     }
+    case "ai-action.upserted":
+      return { ...next, aiActions: upsertBy(next.aiActions ?? [], event.action) };
     case "task-change.upserted":
       return { ...next, taskChanges: upsertBy(next.taskChanges ?? [], event.proposal) };
     default:
@@ -339,10 +356,20 @@ const make = Effect.gen(function* () {
           link.connection = state;
           return emit(link, { type: "connection", state });
         });
+  /** Keeps the stored name of this machine's member as the host last said it. */
+  const saveMyName = (link: Link) =>
+    Effect.suspend(() => {
+      const mine = link.snapshot?.members.find((member) => member.id === link.row.member_id);
+      if (mine === undefined || mine.name === link.row.name) return Effect.void;
+      link.row = { ...link.row, name: mine.name };
+      return sql`
+        UPDATE lan_group_links SET name = ${mine.name} WHERE group_id = ${link.groupId}
+      `.pipe(Effect.ignore);
+    });
   const setSnapshot = (link: Link, snapshot: LanGroupSnapshot) =>
     Effect.suspend(() => {
       link.snapshot = snapshot;
-      return emit(link, { type: "snapshot", snapshot });
+      return emit(link, { type: "snapshot", snapshot }).pipe(Effect.andThen(saveMyName(link)));
     });
 
   /** The host's snapshot, or "removed" when it no longer accepts this member. */
@@ -433,6 +460,7 @@ const make = Effect.gen(function* () {
         }
         if (link.snapshot !== null) link.snapshot = applyEvent(link.snapshot, envelope.value);
         yield* emit(link, { type: "event", envelope: envelope.value });
+        if (event.type === "member.upserted") yield* saveMyName(link);
         if (event.type === "you.removed") return "announced" as const;
       }
     }

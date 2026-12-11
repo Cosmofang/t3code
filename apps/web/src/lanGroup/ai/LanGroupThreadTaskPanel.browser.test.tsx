@@ -93,17 +93,11 @@ it("shows the thread's group task live and lets its requester retry a failed rou
 });
 
 it("offers my review of the task in place, and nothing to someone who may not act", async () => {
-  const review = groupTask({
-    id: "task-review" as LanGroupTask["id"],
-    title: "验收导出测试",
-    kind: "review",
-    assignee: { type: "member", memberId: XIAOWANG },
+  const work = groupTask({
     column: "review",
-    waitsOn: ["task-tests" as LanGroupTask["id"]],
-    reviews: ["task-tests" as LanGroupTask["id"]],
+    review: { mode: "reviewer", reviewer: { type: "member", memberId: XIAOWANG } },
   });
-  const work = groupTask({ column: "review" });
-  using test = withClient(groupSnapshot({ me: XIAOWANG, tasks: [work, review] }));
+  using test = withClient(groupSnapshot({ me: XIAOWANG, tasks: [work] }));
   await using screen = await render(
     <LanGroupBoardPanelTabs
       threadRef={{ environmentId: LOCAL, threadId: THREAD }}
@@ -117,7 +111,7 @@ it("offers my review of the task in place, and nothing to someone who may not ac
   expect(test.commands).toEqual([
     {
       type: "review.return",
-      taskId: "task-review",
+      taskId: "task-tests",
       reason: "金额要保留两位小数",
       expectedRound: 0,
     },

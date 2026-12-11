@@ -31,27 +31,34 @@ function Cards({ onOpenTask }: { readonly onOpenTask: (taskId: LanGroupTaskId) =
   );
 }
 
-it("lets the owner put a draft on the board, and opens a task from its progress card", async () => {
+it("has the person left to pick chosen, confirms the draft into one line, and opens its tasks", async () => {
   setLanGroupClientForTesting(createFakeLanGroupClient());
   using _client = { [Symbol.dispose]: () => setLanGroupClientForTesting(null) };
   const onOpenTask = vi.fn();
   await using screen = await render(<Cards onOpenTask={onOpenTask} />);
 
+  await expect.element(screen.getByText(/Sent out 6 tasks · confirmed by 张三 at/)).toBeVisible();
   await expect.element(screen.getByText("整理财务部历史 CSV 样本")).toBeVisible();
-  await expect.element(screen.getByText("Waiting for the owner")).toBeVisible();
-  await expect.element(screen.getByText("Checks running")).toBeVisible();
-  await expect.element(screen.getByText("Checks passed")).toBeVisible();
-  await expect.element(screen.getByText("after 1")).toBeVisible();
-  // What each task tells whoever does it is in view before the owner confirms.
+  // 李四 asked for it; 张三, the owner, may confirm it too.
+  await expect.element(screen.getByText("Waiting for 李四 to confirm")).toBeVisible();
+  await expect.element(screen.getByText("样本整理")).toBeVisible();
+  await expect.element(screen.getByText("Waits for 1 to be done")).toBeVisible();
+  // What each task tells whoever does it is in view before anyone confirms.
   await expect.element(screen.getByText("列出所有不一致的字段")).toBeVisible();
+  const confirm = screen.getByRole("button", { name: "Confirm and send out 3 tasks" });
+  await expect.element(confirm).toBeDisabled();
+  await expect.element(screen.getByText("Pick 1 more person before confirming")).toBeVisible();
 
-  await userEvent.click(screen.getByRole("button", { name: "Confirm and add to the group board" }));
-  await expect.element(screen.getByText("Waiting for the owner")).not.toBeInTheDocument();
-  await vi.waitFor(() => expect(screen.getByText("On the group board").elements()).toHaveLength(2));
+  await userEvent.click(screen.getByRole("combobox", { name: "Who does 写一份差异说明" }));
+  await userEvent.click(screen.getByRole("option", { name: "李四", exact: true }));
+  await expect.element(confirm).toBeEnabled();
+  await userEvent.click(confirm);
+  await expect.element(screen.getByText(/Sent out 3 tasks · confirmed by 张三 at/)).toBeVisible();
   await expect.element(screen.getByText("列出所有不一致的字段")).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Show details" }));
-  await expect.element(screen.getByText("列出所有不一致的字段")).toBeVisible();
-
-  await userEvent.click(screen.getByRole("button", { name: "View" }).nth(1));
-  expect(onOpenTask).toHaveBeenCalledWith("task-tests");
+  await userEvent.click(
+    screen
+      .getByRole("group", { name: "整理财务部历史 CSV 样本" })
+      .getByRole("button", { name: "View" }),
+  );
+  expect(onOpenTask).toHaveBeenCalledWith("task-draft-csv-samples-collect");
 });

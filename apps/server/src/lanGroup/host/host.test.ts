@@ -37,6 +37,7 @@ import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import * as NodeCrypto from "node:crypto";
 import type * as NodeHttp from "node:http";
@@ -53,6 +54,7 @@ import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import { LanGroupBoard } from "../ports/LanGroupBoard.ts";
 import {
+  LanGroupAiActions,
   LanGroupAiChat,
   type LanGroupJobEvent,
   LanGroupJobRequests,
@@ -64,9 +66,16 @@ import { LanGroupBus } from "../ports/LanGroupBus.ts";
 import { LanGroupClient } from "../ports/LanGroupClient.ts";
 import * as LanGroupUplink from "../ports/LanGroupUplink.ts";
 import { LanGroupPort, LanGroupPortOptions } from "./GroupPort.ts";
-import { EVENT_LOG_KEEP, LanGroupHostStore } from "./HostStore.ts";
+import {
+  EVENT_LOG_KEEP,
+  LanGroupHostStore,
+  layer as HostStoreLayer,
+  READS_BROADCAST_DELAY,
+} from "./HostStore.ts";
 import { layerBus, layerHost } from "./layer.ts";
+import { applyEvent as applyLinkEvent } from "./MemberLinks.ts";
 import { isLanAddress } from "./network.ts";
+import { ensureLanGroupHostSchema } from "./schema.ts";
 import {
   certificateFingerprint,
   certificateIpAddresses,
@@ -76,6 +85,7 @@ import {
 } from "./tls.ts";
 
 type AiPorts =
+  | LanGroupAiActions
   | LanGroupJobs
   | LanGroupAiChat
   | LanGroupPersonalAi
@@ -91,6 +101,14 @@ const layerJobRequests = Layer.succeed(
   }),
 );
 
+const layerAiActions = Layer.succeed(
+  LanGroupAiActions,
+  LanGroupAiActions.of({
+    handleCommand: () => Effect.succeed({}),
+    list: () => Effect.succeed([]),
+  }),
+);
+
 const layerTaskChanges = Layer.succeed(
   LanGroupTaskChanges,
   LanGroupTaskChanges.of({
@@ -103,6 +121,7 @@ const layerTaskChanges = Layer.succeed(
 const layerAi = Layer.mergeAll(
   layerJobRequests,
   layerTaskChanges,
+  layerAiActions,
   Layer.succeed(
     LanGroupJobs,
     LanGroupJobs.of({
@@ -125,7 +144,7 @@ const layerAi = Layer.mergeAll(
   ),
 );
 const layerBoard = Layer.mock(LanGroupBoard)({
-  snapshot: () => Effect.succeed({ tasks: [], drafts: [] }),
+  snapshot: () => Effect.succeed({ requirements: [], tasks: [], drafts: [] }),
   readyAiTasks: () => Effect.succeed([]),
 });
 
@@ -170,7 +189,10 @@ const buildNode = Effect.fn("test.buildNode")(function* (prefix: string, fakes?:
 /** A board whose tasks the test sets; only what the host reads of it. */
 const layerBoardWith = (tasks: Ref.Ref<ReadonlyArray<LanGroupTask>>) =>
   Layer.mock(LanGroupBoard)({
-    snapshot: () => Ref.get(tasks).pipe(Effect.map((current) => ({ tasks: current, drafts: [] }))),
+    snapshot: () =>
+      Ref.get(tasks).pipe(
+        Effect.map((current) => ({ requirements: [], tasks: current, drafts: [] })),
+      ),
   });
 
 const aiTaskInProgress = (
@@ -180,20 +202,22 @@ const aiTaskInProgress = (
 ): LanGroupTask => ({
   id: LanGroupTaskId.make("task-in-progress"),
   groupId,
-  requirement: null,
-  draftId: null,
+  requirementId: null,
   title: "Add Excel export",
   details: "",
   acceptanceCriteria: [],
-  kind: "work",
   assignee: { type: "member-ai", memberId },
+  review: { mode: "none" },
   waitsOn: [],
-  reviews: [],
   column: "doing",
   requestedBy,
   round: 0,
   returnReason: null,
   progress: null,
+  reviewRound: 0,
+  reviewProgress: null,
+  order: 0,
+  docLinks: [],
   sourceMessageId: null,
   createdAt: "2026-12-04T00:00:00.000Z",
   updatedAt: "2026-12-04T00:00:00.000Z",
@@ -286,6 +310,7 @@ const layerRecordingAi = (received: Queue.Queue<LanGroupJobEvent>) =>
   Layer.mergeAll(
     layerJobRequests,
     layerTaskChanges,
+    layerAiActions,
     Layer.succeed(
       LanGroupJobs,
       LanGroupJobs.of({
@@ -852,52 +877,359 @@ it.live("a repeated request id answers with the first result and runs once", () 
   ),
 );
 
-it.live("a member sets and clears its own real name and job title, and everyone sees them", () =>
+it.live("a member renames itself and sets its job title, and everyone sees it at once", () =>
   withNodes(({ host, member, groupId, invite, origin }) =>
     Effect.gen(function* () {
       yield* joinMember(member, invite);
       const memberId = LanGroupMemberId.make((yield* memberCredential(member, groupId)).member_id);
       const hostItems = yield* collect(host.client.subscribe({ groupId }));
+      const memberItems = yield* collect(member.client.subscribe({ groupId }));
+      yield* waitFor(
+        memberItems,
+        "member connected",
+        (item) => item.type === "connection" && item.state === "connected",
+      );
+      // A browser member follows the group's events on the group port itself.
+      const browserJoin = yield* raw(`${origin}${LAN_GROUP_HOST_PREFIX}/join`, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: toJson({
+          inviteCode: parseLanGroupInviteUrl(invite)!.code,
+          name: "Xiao Wang",
+          client: "browser",
+          offersAi: false,
+        }),
+      });
+      const cookie = (browserJoin.headers["set-cookie"]?.[0] ?? "").split(";", 1)[0]!;
+      const browserFrames = yield* openEvents(
+        `${origin.replace("https:", "wss:")}${LAN_GROUP_HOST_PREFIX}/events?after=0`,
+        { cookie, origin },
+      );
       const profileOf = (id: LanGroupMemberId) =>
         host.bus.listMembers(groupId).pipe(
           Effect.map((members) => {
             const found = members.find((m) => m.id === id);
-            return { realName: found?.realName, jobTitle: found?.jobTitle };
+            return { name: found?.name, jobTitle: found?.jobTitle };
           }),
         );
+      const renamed = (item: LanGroupStreamItem) =>
+        item.type === "event" &&
+        item.envelope.event.type === "member.upserted" &&
+        item.envelope.event.member.name === "李思思";
 
-      yield* send(member, groupId, { type: "profile.set", realName: "李四", jobTitle: "测试" });
-      const seen = yield* waitFor(
-        hostItems,
-        "the member's profile",
-        (item) =>
-          item.type === "event" &&
-          item.envelope.event.type === "member.upserted" &&
-          item.envelope.event.member.jobTitle === "测试",
-      );
+      yield* send(member, groupId, { type: "profile.set", name: " 李思思 ", jobTitle: "测试" });
+      const seen = yield* waitFor(hostItems, "the rename on the host", renamed);
       assert(seen.type === "event" && seen.envelope.event.type === "member.upserted");
-      expect(seen.envelope.event.member).toMatchObject({ id: memberId, realName: "李四" });
-      expect(yield* profileOf(memberId)).toEqual({ realName: "李四", jobTitle: "测试" });
+      expect(seen.envelope.event.member).toMatchObject({ id: memberId, jobTitle: "测试" });
+      yield* waitFor(memberItems, "the rename on the member's machine", renamed);
+      yield* waitFor(browserFrames, "the rename in the browser", (frame) => {
+        const envelope = fromJson(frame.data ?? "null") as {
+          event?: { type?: string; member?: { id?: string; name?: string } };
+        } | null;
+        return (
+          envelope?.event?.type === "member.upserted" &&
+          envelope.event.member?.id === memberId &&
+          envelope.event.member.name === "李思思"
+        );
+      });
+      expect(yield* profileOf(memberId)).toEqual({ name: "李思思", jobTitle: "测试" });
+      // The member's machine keeps its own name with the link, under the same member id.
+      expect(
+        yield* member.sql<{ name: string; member_id: string }>`
+          SELECT name, member_id FROM lan_group_links WHERE group_id = ${groupId}
+        `,
+      ).toEqual([{ name: "李思思", member_id: memberId }]);
 
       // The host checks the fields itself, whatever a client sends.
       const { credential } = yield* memberCredential(member, groupId);
-      const tooLong = yield* raw(`${origin}${LAN_GROUP_HOST_PREFIX}/command`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${credential}` },
-        body: toJson({
-          requestId: "too-long",
-          command: { type: "profile.set", realName: "x".repeat(41), jobTitle: null },
-        }),
-      });
-      expect(tooLong.status).toBe(400);
-      expect(yield* profileOf(memberId)).toEqual({ realName: "李四", jobTitle: "测试" });
+      for (const [requestId, name] of [
+        ["too-long", "x".repeat(41)],
+        ["blank", "   "],
+      ] as const) {
+        const refused = yield* raw(`${origin}${LAN_GROUP_HOST_PREFIX}/command`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${credential}` },
+          body: toJson({ requestId, command: { type: "profile.set", name, jobTitle: null } }),
+        });
+        expect(refused.status).toBe(400);
+      }
+      expect(yield* profileOf(memberId)).toEqual({ name: "李思思", jobTitle: "测试" });
 
-      yield* send(member, groupId, { type: "profile.set", realName: "李四", jobTitle: null });
-      expect(yield* profileOf(memberId)).toEqual({ realName: "李四", jobTitle: undefined });
+      yield* send(member, groupId, { type: "profile.set", name: "李思思", jobTitle: null });
+      expect(yield* profileOf(memberId)).toEqual({ name: "李思思", jobTitle: undefined });
       const owner = yield* host.bus.ownerMemberId(groupId);
-      expect(yield* profileOf(owner)).toEqual({ realName: undefined, jobTitle: undefined });
+      expect(yield* profileOf(owner)).toEqual({ name: "Zhang San", jobTitle: undefined });
     }),
   ),
+);
+
+it.live("desktop and browser members see where the others have read up to", () =>
+  withNodes(({ host, member, groupId, invite, origin }) =>
+    Effect.gen(function* () {
+      yield* joinMember(member, invite);
+      const desktopId = (yield* memberCredential(member, groupId)).member_id;
+      const memberItems = yield* collect(member.client.subscribe({ groupId }));
+      yield* waitFor(
+        memberItems,
+        "member connected",
+        (item) => item.type === "connection" && item.state === "connected",
+      );
+      const browserJoin = yield* raw(`${origin}${LAN_GROUP_HOST_PREFIX}/join`, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: toJson({
+          inviteCode: parseLanGroupInviteUrl(invite)!.code,
+          name: "Xiao Wang",
+          client: "browser",
+          offersAi: false,
+        }),
+      });
+      const browserId = (fromJson(browserJoin.body) as { memberId: string }).memberId;
+      const cookie = (browserJoin.headers["set-cookie"]?.[0] ?? "").split(";", 1)[0]!;
+      const browserFrames = yield* openEvents(
+        `${origin.replace("https:", "wss:")}${LAN_GROUP_HOST_PREFIX}/events?after=0`,
+        { cookie, origin },
+      );
+      const { messageId } = yield* say(host, groupId, "who has read this?");
+      const seq = (yield* host.bus.getMessage(groupId, messageId!))!.seq;
+
+      yield* send(member, groupId, { type: "read.mark", seq });
+      const browserMark = yield* raw(`${origin}${LAN_GROUP_HOST_PREFIX}/command`, {
+        method: "POST",
+        headers: { cookie, origin, "content-type": "application/json" },
+        body: toJson({ requestId: "browser-read", command: { type: "read.mark", seq } }),
+      });
+      expect(browserMark.status).toBe(200);
+
+      const hasRead = (reads: ReadonlyArray<{ memberId: string; readSeq: number }>, id: string) =>
+        reads.some((read) => read.memberId === id && read.readSeq >= seq);
+      // The desktop member's own server passes on the browser member's position...
+      yield* waitFor(
+        memberItems,
+        "the browser member's read position",
+        (item) =>
+          item.type === "event" &&
+          item.envelope.event.type === "reads.updated" &&
+          hasRead(item.envelope.event.reads, browserId),
+      );
+      // ...and the browser hears the desktop member's.
+      yield* waitFor(browserFrames, "the desktop member's read position", (frame) => {
+        const envelope = fromJson(frame.data ?? "null") as {
+          event?: { type?: string; reads?: Array<{ memberId: string; readSeq: number }> };
+        } | null;
+        return (
+          envelope?.event?.type === "reads.updated" &&
+          hasRead(envelope.event.reads ?? [], desktopId)
+        );
+      });
+    }),
+  ),
+);
+
+it.effect("moved read positions go out together, in one event a short while later", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const store = yield* LanGroupHostStore;
+      const sql = yield* SqlClient.SqlClient;
+      const hub = yield* PubSub.subscribe(store.hub);
+      const nextReads = Effect.gen(function* () {
+        while (true) {
+          const { event } = yield* PubSub.take(hub);
+          if (event.type === "reads.updated") return event.reads;
+        }
+      });
+      const readsLogged = sql<{ n: number }>`
+        SELECT COUNT(*) AS n FROM lan_group_events WHERE event_json LIKE '%"reads.updated"%'
+      `.pipe(Effect.map((rows) => rows[0]?.n ?? 0));
+
+      const { groupId, ownerMemberId } = yield* store.createGroup({
+        name: "Export team",
+        ownerName: "Zhang San",
+      });
+      const code = yield* store.inviteCode(groupId);
+      const join = (name: string, client: "desktop" | "browser") =>
+        store
+          .joinByInvite(code, { name, client, offersAi: false })
+          .pipe(Effect.map((joined) => joined!.memberId));
+      const lisi = yield* join("Li Si", "desktop");
+      const xiaowang = yield* join("Xiao Wang", "browser");
+      const say = (text: string) =>
+        store.bus.postMessage(groupId, {
+          author: { type: "member", memberId: ownerMemberId },
+          text,
+        });
+      const first = yield* say("first");
+      // Two joins and two people reading, all within the window.
+      yield* store.markRead(groupId, lisi, first.seq);
+      yield* store.markRead(groupId, xiaowang, first.seq);
+      expect(yield* readsLogged).toBe(0);
+      yield* TestClock.adjust(READS_BROADCAST_DELAY);
+      expect(yield* nextReads).toEqual([
+        { memberId: lisi, readSeq: first.seq },
+        { memberId: xiaowang, readSeq: first.seq },
+      ]);
+      expect(yield* readsLogged).toBe(1);
+
+      // A mark that moves nothing adds no one.
+      const second = yield* say("second");
+      yield* store.markRead(groupId, lisi, first.seq);
+      yield* store.markRead(groupId, xiaowang, second.seq);
+      yield* TestClock.adjust(READS_BROADCAST_DELAY);
+      expect(yield* nextReads).toEqual([{ memberId: xiaowang, readSeq: second.seq }]);
+      expect(yield* readsLogged).toBe(2);
+      // Everyone's position is in the members a snapshot carries.
+      const view = yield* store.view(groupId, ownerMemberId);
+      expect(view.members.map((member) => [member.name, member.readSeq])).toEqual([
+        ["Zhang San", 0],
+        ["Li Si", first.seq],
+        ["Xiao Wang", second.seq],
+      ]);
+    }),
+  ).pipe(
+    Effect.provide(
+      HostStoreLayer.pipe(
+        Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, PlatformCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it.effect("read positions a failed broadcast did not send go out on the next try", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const store = yield* LanGroupHostStore;
+      const sql = yield* SqlClient.SqlClient;
+      const hub = yield* PubSub.subscribe(store.hub);
+      const nextReads = Effect.gen(function* () {
+        while (true) {
+          const { event } = yield* PubSub.take(hub);
+          if (event.type === "reads.updated") return event.reads;
+        }
+      });
+      const { groupId, ownerMemberId } = yield* store.createGroup({
+        name: "Export team",
+        ownerName: "Zhang San",
+      });
+      const code = yield* store.inviteCode(groupId);
+      const lisi = (yield* store.joinByInvite(code, {
+        name: "Li Si",
+        client: "desktop",
+        offersAi: false,
+      }))!.memberId;
+      yield* TestClock.adjust(READS_BROADCAST_DELAY);
+      yield* nextReads;
+
+      // The store refuses read broadcasts for a while.
+      yield* sql`
+        CREATE TRIGGER refuse_reads BEFORE INSERT ON lan_group_events
+        WHEN NEW.event_json LIKE '%"reads.updated"%'
+        BEGIN SELECT RAISE(ABORT, 'store down'); END
+      `;
+      const message = yield* store.bus.postMessage(groupId, {
+        author: { type: "member", memberId: ownerMemberId },
+        text: "hello",
+      });
+      yield* store.markRead(groupId, lisi, message.seq);
+      yield* TestClock.adjust(READS_BROADCAST_DELAY);
+      yield* sql`DROP TRIGGER refuse_reads`;
+      yield* TestClock.adjust(READS_BROADCAST_DELAY);
+      expect(yield* nextReads).toEqual([{ memberId: lisi, readSeq: message.seq }]);
+    }),
+  ).pipe(
+    Effect.provide(
+      HostStoreLayer.pipe(
+        Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, PlatformCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it("a member's machine never moves a read position back on a late event", () => {
+  const member = (id: string, readSeq: number) => ({
+    id: LanGroupMemberId.make(id),
+    name: id,
+    role: "member" as const,
+    client: "desktop" as const,
+    online: true,
+    joinedAt: "2026-12-04T00:00:00.000Z",
+    readSeq,
+    ai: null,
+  });
+  const snapshot = {
+    group: {
+      id: LanGroupId.make("g"),
+      name: "group",
+      ownerMemberId: LanGroupMemberId.make("owner"),
+      createdAt: "2026-12-04T00:00:00.000Z",
+      groupAi: { projectLabel: null, directCommanders: [] },
+    },
+    me: LanGroupMemberId.make("owner"),
+    members: [member("lisi", 42)],
+    messages: [],
+    tasks: [],
+    requirements: [],
+    drafts: [],
+    lastSeq: 50,
+    readSeq: 0,
+    inviteUrl: null,
+  };
+  const next = applyLinkEvent(snapshot, {
+    seq: 51,
+    event: {
+      type: "reads.updated",
+      reads: [{ memberId: LanGroupMemberId.make("lisi"), readSeq: 32 }],
+    },
+  });
+  expect(next.members[0]?.readSeq).toBe(42);
+  expect(next.lastSeq).toBe(51);
+});
+
+it.effect("a stored real name becomes the member's one name, once", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // The members table as it was while members had a real name beside their name.
+    yield* sql`
+      CREATE TABLE lan_group_members (
+        group_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL,
+        client TEXT NOT NULL,
+        credential_version INTEGER NOT NULL DEFAULT 1,
+        ai_offered INTEGER NOT NULL DEFAULT 0,
+        ai_status TEXT NOT NULL DEFAULT 'idle',
+        read_seq INTEGER NOT NULL DEFAULT 0,
+        joined_at TEXT NOT NULL,
+        removed_at TEXT,
+        real_name TEXT,
+        job_title TEXT,
+        PRIMARY KEY (group_id, member_id)
+      )
+    `;
+    yield* sql`
+      INSERT INTO lan_group_members (group_id, member_id, name, role, client, joined_at, real_name)
+      VALUES
+        ('g', 'named', 'lisi', 'member', 'desktop', '2026-12-01T00:00:00.000Z', '李四'),
+        ('g', 'blank', 'xiaowang', 'member', 'browser', '2026-12-01T00:00:00.000Z', '  '),
+        ('g', 'unset', 'zhangsan', 'owner', 'desktop', '2026-12-01T00:00:00.000Z', NULL)
+    `;
+    yield* ensureLanGroupHostSchema;
+    yield* ensureLanGroupHostSchema;
+    expect(
+      yield* sql<{ member_id: string; name: string }>`
+        SELECT member_id, name FROM lan_group_members ORDER BY member_id
+      `,
+    ).toEqual([
+      { member_id: "blank", name: "xiaowang" },
+      { member_id: "named", name: "李四" },
+      { member_id: "unset", name: "zhangsan" },
+    ]);
+    const columns = yield* sql<{ name: string }>`PRAGMA table_info(lan_group_members)`;
+    expect(columns.map((column) => column.name)).not.toContain("real_name");
+    expect(columns.map((column) => column.name)).toContain("job_title");
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
 it.live("a renewed invite stops the old link, and a link works for several people", () =>
@@ -1036,6 +1368,33 @@ it.live(
             expect([download.status, download.headers["content-type"]]).toEqual([200, "image/png"]);
             expect(download.headers["x-content-type-options"]).toBe("nosniff");
             expect((yield* raw(attachmentUrl)).status).toBe(401);
+            // As one member: the group AI acting for whoever asked it, with their permissions.
+            const notOwner = yield* host.uplink
+              .sendAs(groupId, memberId, "as-member-1", { type: "group.update", name: "Renamed" })
+              .pipe(Effect.flip);
+            expect(notOwner.code).toBe("forbidden");
+            const asMember = yield* host.uplink.sendAs(groupId, memberId, "as-member-2", {
+              type: "message.send",
+              text: "sent as the member",
+              mentions: [],
+              replyTo: null,
+            });
+            const again = yield* host.uplink.sendAs(groupId, memberId, "as-member-2", {
+              type: "message.send",
+              text: "sent as the member",
+              mentions: [],
+              replyTo: null,
+            });
+            expect(again.messageId).toBe(asMember.messageId);
+            const fromMember = yield* waitFor(
+              memberItems,
+              "the message sent as the member",
+              messageWith("sent as the member"),
+            );
+            assert(
+              fromMember.type === "event" && fromMember.envelope.event.type === "message.upserted",
+            );
+            expect(fromMember.envelope.event.message.author).toEqual({ type: "member", memberId });
             // Local route: on the host it acts as the owner.
             const posted = yield* host.uplink.send(groupId, {
               type: "message.send",
@@ -1413,7 +1772,7 @@ it.live("a new task takes only its maker's unsent chat files, and then carries t
   const made: Array<LanGroupCommand> = [];
   // The board makes the task; the host checks and binds its files around that.
   const board = Layer.mock(LanGroupBoard)({
-    snapshot: () => Effect.succeed({ tasks: [], drafts: [] }),
+    snapshot: () => Effect.succeed({ requirements: [], tasks: [], drafts: [] }),
     readyAiTasks: () => Effect.succeed([]),
     handleCommand: (_caller, command) =>
       Effect.sync(() => {

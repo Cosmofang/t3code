@@ -114,4 +114,15 @@ export const ensureLanGroupAiSchema = Effect.gen(function* () {
       PRIMARY KEY (group_id, proposal_id)
     )
   `;
+  // Host: the group AI's board-change cards, one per answer that changes the board.
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS lan_group_ai_actions (
+      group_id TEXT NOT NULL,
+      action_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      status TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (group_id, action_id)
+    )
+  `;
 });

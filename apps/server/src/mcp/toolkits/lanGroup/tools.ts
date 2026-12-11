@@ -2,6 +2,7 @@ import {
   LAN_GROUP_RETURN_REASON_MAX_LENGTH,
   LAN_GROUP_TASK_CHANGE_PROPOSALS_MAX,
   LanGroupAttachmentId,
+  LanGroupReviewReturn,
   LanGroupTaskChangeId,
   LanGroupTaskId,
   OrchestratorMcpFailure,
@@ -87,12 +88,13 @@ const LanGroupProposeTaskChangeTool = Tool.make("lan_group_propose_task_change",
 
 const LanGroupReviewVerdictTool = Tool.make("lan_group_review_verdict", {
   description:
-    "Give your verdict on the LAN group review you are doing: `pass` when the work meets what it should, or `return` with a `reason` saying what is missing; that goes to whoever did the work for their next round. Only for a review task, once per round. Returns nothing, or why the group refused.",
+    "Give your verdict on the LAN group review you are doing: `pass` when all the work meets what it should, or `return` with a `reason` saying what is missing; that goes to whoever did the work for their next round. When only some items fall short, use `return` with `returns`: one `{ taskId, reason }` per item that goes back (task ids are listed in the review); every other item passes. Only for a review task, once per round. Returns nothing, or why the group refused.",
   parameters: Schema.Struct({
     verdict: Schema.Literals(["pass", "return"]),
     reason: Schema.optionalKey(
       TrimmedString.check(Schema.isMaxLength(LAN_GROUP_RETURN_REASON_MAX_LENGTH)),
     ),
+    returns: Schema.optionalKey(Schema.Array(LanGroupReviewReturn)),
   }),
   success: Schema.Struct({}),
   failure: OrchestratorMcpFailure,

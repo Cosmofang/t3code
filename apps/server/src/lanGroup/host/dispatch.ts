@@ -22,6 +22,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import {
+  LanGroupAiActions,
   LanGroupAiChat,
   LanGroupJobRequests,
   LanGroupJobs,
@@ -55,14 +56,21 @@ type Rule =
 const PERMISSIONS: { readonly [Type in LanGroupCommandType]: Rule } = {
   "message.send": "any member",
   "read.mark": "any member",
-  "draft.confirm": "owner",
-  "draft.discard": "owner",
+  // The board checks the draft's requester or the group owner.
+  "draft.confirm": "any member",
+  "draft.discard": "any member",
+  "draft.update": "any member",
+  // The card's deciders; what it runs is checked again as the one who clicked.
+  "ai-action.apply": "any member",
+  "ai-action.cancel": "any member",
+  "ai-action.undo": "any member",
   "group.update": "owner",
   "invite.renew": "owner",
   "member.remove": "owner, or the member itself",
   "profile.set": "any member",
   "task.complete": "the task's person",
   // The board checks the reviewer: its person, or for an AI's review its requester or the owner.
+  // It also checks who may edit a requirement or task: requester, requirement owner, group owner.
   "review.pass": "any member",
   "review.return": "any member",
   "ai.presence": "a desktop member, about its own AI",
@@ -80,6 +88,19 @@ const PERMISSIONS: { readonly [Type in LanGroupCommandType]: Rule } = {
   "task.remove": "any member",
   "task.update": "any member",
   "task.delete": "any member",
+  "task.restore": "any member",
+  "task.move": "any member",
+  "task.reorder": "any member",
+  "task.setReview": "any member",
+  "task.setWaitsOn": "any member",
+  "requirement.create": "any member",
+  "requirement.update": "any member",
+  "requirement.reorder": "any member",
+  "requirement.archive": "any member",
+  "requirement.restore": "any member",
+  "requirement.review": "any member",
+  "docLink.add": "any member",
+  "docLink.remove": "any member",
   "task-change.answer": "any member",
   "job-request.answer": "any member",
   "attachment.upload":
@@ -99,6 +120,24 @@ const OWN_WRITES: ReadonlySet<LanGroupCommandType> = new Set<LanGroupCommandType
   "ai.presence",
   "attachment.upload",
 ]);
+
+/**
+ * Commands that cannot make an AI task or review ready, or stop being ready, so no offer scan
+ * follows them. What a group AI card runs goes through dispatch one command at a time.
+ */
+const KEEPS_READINESS: ReadonlySet<LanGroupCommandType> = new Set<LanGroupCommandType>([
+  "read.mark",
+  "profile.set",
+  "ai.presence",
+  "attachment.upload",
+  "invite.renew",
+  "job-request.upsert",
+  "job-request.answer",
+  "message.send",
+  "draft.update",
+  "ai-action.cancel",
+]);
+export const changesReadiness = (command: LanGroupCommand) => !KEEPS_READINESS.has(command.type);
 
 /** Groups whose command lock this fiber holds: a command leading to another never waits on itself. */
 const HeldGroupLocks = Context.Reference<ReadonlySet<string>>(
@@ -139,6 +178,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
   const jobRequests = yield* LanGroupJobRequests;
   const taskChanges = yield* LanGroupTaskChanges;
   const aiChat = yield* LanGroupAiChat;
+  const aiActions = yield* LanGroupAiActions;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const sql = yield* SqlClient.SqlClient;
   const scope = yield* Effect.scope;
@@ -175,24 +215,24 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
     taskId: LanGroupTaskId,
   ) {
     const task = yield* board.getTask(caller.groupId, taskId);
-    if (
-      task.kind !== "work" ||
-      task.assignee.type !== "member" ||
-      task.assignee.memberId !== caller.memberId
-    ) {
+    if (task.assignee.type !== "member" || task.assignee.memberId !== caller.memberId) {
       return yield* forbidden("Only the person this task is for can do that.");
     }
   });
 
-  // A job id is `${taskId}#${round}`; the task says which AI, and so which machine, runs it.
+  // A job id is `${taskId}#${round}`; the task, or the review a review job is about, says which
+  // AI, and so which machine, runs it.
   const requireAiRunner = Effect.fn("LanGroupHost.requireAiRunner")(function* (
     caller: MemberState,
     jobId: LanGroupJobId,
   ) {
     const hash = jobId.lastIndexOf("#");
     if (hash <= 0) return yield* invalid("That is not a job of this group.");
-    const task = yield* board.getTask(caller.groupId, LanGroupTaskId.make(jobId.slice(0, hash)));
-    if (!runsAi(caller, task.assignee)) {
+    const assignee = yield* board.jobAssignee(
+      caller.groupId,
+      LanGroupTaskId.make(jobId.slice(0, hash)),
+    );
+    if (!runsAi(caller, assignee)) {
       return yield* forbidden("Only the machine running this AI can answer for its job.");
     }
   });
@@ -264,6 +304,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
   const execute = Effect.fn("LanGroupHost.execute")(function* (
     caller: MemberState,
     command: LanGroupCommand,
+    requestId: string,
   ): Effect.fn.Return<
     { readonly result: LanGroupCommandResult; readonly followUp?: Effect.Effect<void> },
     LanGroupError
@@ -311,7 +352,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
         return {
           result: { messageId: message.id },
           followUp: Effect.andThen(
-            aiChat.onHumanMessage(groupId, message, command.workPlan),
+            aiChat.onHumanMessage(groupId, message),
             jobRequests.onHumanMessage(groupId, message),
           ),
         };
@@ -326,13 +367,17 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
         }
         // Like a message: only the caller's own files waiting to be sent, then bound to the task.
         yield* store.stagedAttachments(groupId, memberId, attachmentIds);
-        const result = yield* board.handleCommand({ groupId, memberId, isOwner }, command);
+        const result = yield* board.handleCommand(
+          { groupId, memberId, isOwner, requestId },
+          command,
+        );
         const taskId = result.taskIds?.[0];
         if (taskId !== undefined) yield* store.bindAttachments(groupId, taskId, attachmentIds);
         return { result };
       }
       case "draft.confirm":
       case "draft.discard":
+      case "draft.update":
       case "task.complete":
       case "review.pass":
       case "review.return":
@@ -340,18 +385,40 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
       case "task.handToAi":
       case "task.retry":
       case "task.remove":
+      case "task.restore":
+      case "task.move":
+      case "task.reorder":
+      case "task.setReview":
+      case "task.setWaitsOn":
+      case "requirement.create":
+      case "requirement.update":
+      case "requirement.reorder":
+      case "requirement.archive":
+      case "requirement.restore":
+      case "requirement.review":
+      case "docLink.add":
+      case "docLink.remove":
       case "job.delegate":
       case "job.review":
-        return { result: yield* board.handleCommand({ groupId, memberId, isOwner }, command) };
+        return {
+          result: yield* board.handleCommand({ groupId, memberId, isOwner, requestId }, command),
+        };
       case "job-request.upsert":
       case "job-request.answer":
         return { result: yield* jobRequests.handleCommand({ groupId, memberId }, command) };
+      case "ai-action.apply":
+      case "ai-action.cancel":
+      case "ai-action.undo":
+        return { result: yield* aiActions.handleCommand({ groupId, memberId }, command) };
       case "task.update":
       case "task.delete":
       case "task-change.propose":
       case "task-change.answer":
         return {
-          result: yield* taskChanges.handleCommand({ groupId, memberId, isOwner }, command),
+          result: yield* taskChanges.handleCommand(
+            { groupId, memberId, isOwner, requestId },
+            command,
+          ),
         };
       case "group.update": {
         if (command.directCommanders !== undefined) {
@@ -420,7 +487,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
         return { result: {} };
       }
       case "profile.set":
-        yield* store.setProfile(groupId, memberId, command.realName, command.jobTitle);
+        yield* store.setProfile(groupId, memberId, command.name, command.jobTitle);
         return { result: {} };
       case "ai.presence":
         yield* store.setAiPresence(groupId, memberId, command.offered, command.status);
@@ -471,7 +538,7 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
           const saved = yield* store.findRequest(groupId, memberId, requestId);
           if (saved !== null) return { result: saved };
           yield* authorize(current, command);
-          const run = execute(current, command).pipe(
+          const run = execute(current, command, requestId).pipe(
             Effect.tap(({ result: done }) => store.saveRequest(groupId, memberId, requestId, done)),
           );
           return OWN_WRITES.has(command.type)
@@ -490,8 +557,10 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
         }),
       ),
     ).pipe(
-      // After every command something may have become ready for an AI.
-      Effect.ensuring(Effect.forkIn(offerReady(groupId), scope)),
+      // After a command that can change readiness, something may have become ready for an AI.
+      Effect.ensuring(
+        changesReadiness(command) ? Effect.forkIn(offerReady(groupId), scope) : Effect.void,
+      ),
     );
     // Outside the lock and any transaction, so what it starts can send commands of its own.
     if (followUp !== undefined) yield* Effect.forkIn(followUp, scope);
@@ -500,18 +569,21 @@ export const makeDispatcher = Effect.fn("LanGroupHost.makeDispatcher")(function*
 
   const snapshot = Effect.fn("LanGroupHost.snapshot")(function* (caller: MemberState) {
     const view = yield* store.view(caller.groupId, caller.memberId);
-    const { tasks, drafts } = yield* board.snapshot(caller.groupId);
+    const { requirements, tasks, drafts } = yield* board.snapshot(caller.groupId);
     const jobRequestList = yield* jobRequests.list(caller.groupId);
     const taskChangeList = yield* taskChanges.list(caller.groupId);
+    const aiActionList = yield* aiActions.list(caller.groupId);
     return {
       group: view.group,
       me: caller.memberId,
       members: view.members,
       messages: view.messages,
+      requirements,
       tasks,
       drafts,
       jobRequests: jobRequestList,
       taskChanges: taskChangeList,
+      aiActions: aiActionList,
       lastSeq: view.lastSeq,
       readSeq: view.readSeq,
       inviteUrl: caller.role === "owner" ? yield* inviteUrl(caller.groupId) : null,

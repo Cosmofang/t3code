@@ -28,6 +28,7 @@ import {
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
@@ -79,6 +80,8 @@ export interface GroupView {
 }
 
 export const EVENT_LOG_KEEP = 2_000;
+/** How long moved read positions gather before one `reads.updated` carries them. */
+export const READS_BROADCAST_DELAY = Duration.seconds(1);
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 const REQUEST_KEEP_MS = 24 * 60 * 60 * 1000;
 const INVITE_CODE_BYTES = 18;
@@ -112,7 +115,6 @@ interface MemberRow {
   readonly read_seq: number;
   readonly joined_at: string;
   readonly removed_at: string | null;
-  readonly real_name: string | null;
   readonly job_title: string | null;
 }
 
@@ -216,6 +218,8 @@ const cardKey = (card: LanGroupMessageCard): string => {
       return `job-request:${card.jobId}:${card.requestId}`;
     case "task-change":
       return `task-change:${card.proposalId}`;
+    case "ai-action":
+      return `ai-action:${card.actionId}`;
   }
 };
 
@@ -266,7 +270,7 @@ export class LanGroupHostStore extends Context.Service<
     readonly setProfile: (
       groupId: LanGroupId,
       memberId: LanGroupMemberId,
-      realName: string | null,
+      name: string,
       jobTitle: string | null,
     ) => Effect.Effect<void, LanGroupError>;
     readonly setAiPresence: (
@@ -385,8 +389,8 @@ const make = Effect.gen(function* () {
       client: row.client === "browser" ? "browser" : "desktop",
       online,
       joinedAt: row.joined_at,
-      ...(row.real_name === null ? {} : { realName: row.real_name }),
       ...(row.job_title === null ? {} : { jobTitle: row.job_title }),
+      readSeq: row.read_seq,
       ai:
         row.client === "desktop" && row.ai_offered === 1
           ? { status: online ? aiStatus(row.ai_status) : "offline" }
@@ -568,6 +572,60 @@ const make = Effect.gen(function* () {
       );
       return seq;
     },
+  );
+
+  // Everyone's read positions go out together a short while after they move: a new message
+  // makes every member who sees it mark it read, and that should be one event, not one each.
+  const movedReads = new Map<string, Set<string>>();
+  const readsWake = yield* Queue.sliding<void>(1);
+  const readMoved = (groupId: LanGroupId, memberId: LanGroupMemberId) =>
+    Effect.suspend(() => {
+      const members = movedReads.get(groupId) ?? new Set<string>();
+      members.add(memberId);
+      movedReads.set(groupId, members);
+      return Queue.offer(readsWake, undefined);
+    }).pipe(Effect.asVoid);
+  const publishReads = Effect.fn("LanGroupHostStore.publishReads")(function* (
+    groupId: LanGroupId,
+    memberIds: ReadonlyArray<string>,
+  ) {
+    const rows = yield* sql<{ member_id: string; read_seq: number }>`
+      SELECT member_id, read_seq FROM lan_group_members
+      WHERE group_id = ${groupId} AND removed_at IS NULL AND member_id IN ${sql.in(memberIds)}
+      ORDER BY joined_at, rowid
+    `.pipe(storeFailure("read the read positions"));
+    if (rows.length === 0) return;
+    yield* publish(groupId, {
+      type: "reads.updated",
+      reads: rows.map((row) => ({
+        memberId: LanGroupMemberId.make(row.member_id),
+        readSeq: row.read_seq,
+      })),
+    });
+  });
+  yield* Effect.forkScoped(
+    Effect.forever(
+      Effect.gen(function* () {
+        yield* Queue.take(readsWake);
+        yield* Effect.sleep(READS_BROADCAST_DELAY);
+        const groups = [...movedReads];
+        movedReads.clear();
+        for (const [groupId, memberIds] of groups) {
+          // Unsent positions go back in line and try again a while later.
+          yield* publishReads(LanGroupId.make(groupId), [...memberIds]).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("LAN group read positions could not be sent", cause).pipe(
+                Effect.andThen(
+                  Effect.forEach(memberIds, (memberId) =>
+                    readMoved(LanGroupId.make(groupId), LanGroupMemberId.make(memberId)),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+      }),
+    ),
   );
 
   const publishMember = Effect.fn("LanGroupHostStore.publishMember")(function* (
@@ -940,6 +998,7 @@ const make = Effect.gen(function* () {
               UPDATE lan_group_members SET read_seq = ${joined.seq}
               WHERE group_id = ${groupId} AND member_id = ${memberId}
             `;
+            yield* readMoved(groupId, memberId);
             return {
               groupId,
               memberId,
@@ -965,9 +1024,9 @@ const make = Effect.gen(function* () {
       },
     ),
     setProfile: Effect.fn("LanGroupHostStore.setProfile")(
-      function* (groupId, memberId, realName, jobTitle) {
+      function* (groupId, memberId, name, jobTitle) {
         yield* sql`
-          UPDATE lan_group_members SET real_name = ${realName}, job_title = ${jobTitle}
+          UPDATE lan_group_members SET name = ${name}, job_title = ${jobTitle}
           WHERE group_id = ${groupId} AND member_id = ${memberId}
         `.pipe(storeFailure("save the profile"));
         yield* publishMember(groupId, memberId);
@@ -984,6 +1043,7 @@ const make = Effect.gen(function* () {
     ),
     markRead: Effect.fn("LanGroupHostStore.markRead")(function* (groupId, memberId, seq) {
       const group = yield* requireGroup(groupId);
+      const before = yield* readMember(groupId, memberId);
       const rows = yield* sql<{ read_seq: number }>`
         UPDATE lan_group_members SET read_seq = MAX(read_seq, ${Math.min(seq, group.last_seq)})
         WHERE group_id = ${groupId} AND member_id = ${memberId}
@@ -992,6 +1052,7 @@ const make = Effect.gen(function* () {
       const readSeq = rows[0]?.read_seq;
       if (readSeq === undefined) return yield* notFound("No such member.");
       yield* publish(groupId, { type: "read.updated", readSeq }, { to: memberId });
+      if (before !== null && readSeq > before.read_seq) yield* readMoved(groupId, memberId);
     }),
     updateGroup: Effect.fn("LanGroupHostStore.updateGroup")(function* (groupId, patch) {
       const row = yield* requireGroup(groupId);

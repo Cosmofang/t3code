@@ -6,6 +6,8 @@ import type {
   LanGroupJobStage,
   LanGroupMember,
   LanGroupMemberId,
+  LanGroupRequirement,
+  LanGroupRequirementId,
   LanGroupSnapshot,
   LanGroupTask,
   LanGroupTaskChangeProposal,
@@ -15,31 +17,35 @@ import type {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  archivedEntries,
   assigneeChoices,
   assigneeView,
-  attachmentUrl,
   aiChoices,
+  boardCards,
+  canSettleWholeReview,
+  cardIsMine,
+  cardRows,
   canHandToAi,
   canRemove,
   canRetry,
-  canReturnReview,
   canTakeBack,
+  defaultTaskReview,
   firstLine,
-  indexTasks,
+  indexTasks as indexSnapshot,
+  myReviews,
   myTaskAction,
   nextStep,
   pendingWaitTitles,
+  planRows,
   pullRequestNumber,
   myTurns,
   recentTasks,
   settlesReviewInStead,
-  sharedRequirement,
   taskNumbers,
-  tasksByColumn,
   taskChangeAccess,
   todoItems,
   waitingTitles,
-  waitTitles,
+  wholeReview,
 } from "./lanGroupBoard.logic";
 
 const ZHANGSAN = "member-zhangsan" as LanGroupMemberId;
@@ -60,21 +66,54 @@ const members: Array<LanGroupMember> = [
   ai: null,
 }));
 
+const REQ = "req-excel" as LanGroupRequirementId;
+const requirement = (
+  partial: Pick<LanGroupRequirement, "id" | "title"> & Partial<LanGroupRequirement>,
+): LanGroupRequirement => ({
+  groupId: "group-export" as LanGroupId,
+  parentId: null,
+  details: "",
+  requestedBy: ZHANGSAN,
+  ownerId: ZHANGSAN,
+  defaultAssignee: null,
+  reviewer: { type: "member", memberId: ZHANGSAN },
+  waitsOn: [],
+  order: 0,
+  docLinks: [],
+  reviewRound: 0,
+  reviewProgress: null,
+  draftId: null,
+  sourceMessageId: null,
+  archivedAt: null,
+  createdAt: "2026-12-04T01:10:00.000Z",
+  updatedAt: "2026-12-04T01:40:00.000Z",
+  ...partial,
+});
+const requirements = [requirement({ id: REQ, title: "导出支持 Excel" })];
+
+/** The board as a client indexes it, with the one requirement every task here is under. */
+const indexTasks = (
+  tasks: ReadonlyArray<LanGroupTask>,
+  extra: ReadonlyArray<LanGroupRequirement> = [],
+) => indexSnapshot({ tasks, requirements: [...requirements, ...extra], members });
+
 const task = (
-  partial: Pick<LanGroupTask, "id" | "title" | "kind" | "assignee" | "column"> &
-    Partial<LanGroupTask>,
+  partial: Pick<LanGroupTask, "id" | "title" | "assignee" | "column"> & Partial<LanGroupTask>,
 ): LanGroupTask => ({
   groupId: "group-export" as LanGroupId,
-  requirement: "导出支持 Excel",
-  draftId: null,
+  requirementId: REQ,
   details: "",
   acceptanceCriteria: [],
+  review: { mode: "none" },
   waitsOn: [],
-  reviews: [],
   requestedBy: ZHANGSAN,
   round: 0,
   returnReason: null,
   progress: null,
+  reviewRound: 0,
+  reviewProgress: null,
+  order: 0,
+  docLinks: [],
   sourceMessageId: null,
   createdAt: "2026-12-04T01:10:00.000Z",
   updatedAt: "2026-12-04T01:40:00.000Z",
@@ -85,22 +124,21 @@ const task = (
 const T1 = "task-fields" as LanGroupTaskId;
 const T2 = "task-export" as LanGroupTaskId;
 const T3 = "task-tests" as LanGroupTaskId;
-const T4 = "task-review" as LanGroupTaskId;
+const T4 = "task-release" as LanGroupTaskId;
+const LISI_REVIEWS = { mode: "reviewer", reviewer: { type: "member", memberId: LISI } } as const;
 
-/** Prototype 02: fields and export done, tests under way, the review waiting in todo. */
+/** Prototype 02: fields and export done, tests under way (小王 reviews them), release waiting. */
 const board02: Array<LanGroupTask> = [
   task({
     id: T1,
     title: "确认导出字段",
     details: "\n订单号、金额、下单时间\n按这个顺序",
-    kind: "work",
     assignee: { type: "member", memberId: XIAOWANG },
     column: "done",
   }),
   task({
     id: T2,
     title: "改导出代码",
-    kind: "work",
     assignee: { type: "group-ai" },
     waitsOn: [T1],
     column: "done",
@@ -108,42 +146,197 @@ const board02: Array<LanGroupTask> = [
   task({
     id: T3,
     title: "补导出测试",
-    kind: "work",
     assignee: { type: "member-ai", memberId: LISI },
+    review: { mode: "reviewer", reviewer: { type: "member", memberId: XIAOWANG } },
     waitsOn: [T2],
     column: "doing",
   }),
   task({
     id: T4,
-    title: "验收 Excel 导出",
-    kind: "review",
-    assignee: { type: "member", memberId: LISI },
+    title: "上线 Excel 导出",
+    assignee: { type: "member", memberId: XIAOWANG },
+    review: LISI_REVIEWS,
     waitsOn: [T3],
-    reviews: [T3],
     column: "todo",
   }),
 ];
 
-/** Prototype 03: the tests wait for review, and so does the review itself. */
+/**
+ * Delivered, waiting for its reviewer. The release was let go early here (it no longer waits on
+ * the tests), since work still waiting on something is not reviewed.
+ */
+const delivered = (entry: LanGroupTask): LanGroupTask => ({
+  ...entry,
+  column: "review",
+  waitsOn: entry.id === T4 ? [] : entry.waitsOn,
+});
+
+/** Prototype 03: the tests and the release are delivered and wait for their reviewers. */
 const board03 = board02.map((entry) =>
-  entry.id === T3 || entry.id === T4 ? { ...entry, column: "review" as const } : entry,
+  entry.id === T3 || entry.id === T4 ? delivered(entry) : entry,
 );
 
 describe("group board view", () => {
-  it("lays tasks out in the four columns, numbered in board order", () => {
-    const columns = tasksByColumn(board02);
-    expect(columns.todo.map((entry) => entry.id)).toEqual([T4]);
-    expect(columns.doing.map((entry) => entry.id)).toEqual([T3]);
-    expect(columns.review).toEqual([]);
-    expect(columns.done.map((entry) => entry.id)).toEqual([T1, T2]);
+  it("puts one card per requirement in its rollup's column, and each standalone task on its own", () => {
+    const standalone = task({
+      id: "task-alone" as LanGroupTaskId,
+      title: "修复 CSV 表头乱码",
+      requirementId: null,
+      assignee: { type: "group-ai" },
+      column: "done",
+    });
+    const old = requirement({
+      id: "req-old" as LanGroupRequirementId,
+      title: "旧需求",
+      archivedAt: "2026-12-04T02:00:00.000Z",
+    });
+    const byId = indexTasks([...board02, standalone], [old]);
+    const cards = boardCards(byId);
+    expect(cards.map((card) => [card.type, card.rollup.column])).toEqual([
+      ["requirement", "doing"],
+      ["task", "done"],
+    ]);
+    const excel = cards[0]!;
+    expect(excel.rollup).toMatchObject({ total: 4, done: 2 });
+    // What is under way first, then what waits; finished tasks are only in the count.
+    expect(cardRows(excel, byId).map((row) => row.kind === "task" && row.task.id)).toEqual([
+      T3,
+      T4,
+    ]);
+    // 李四's AI writes the tests.
+    expect(cardIsMine(excel, LISI)).toBe(true);
+    expect(cardIsMine(cards[1]!, LISI)).toBe(false);
     expect(taskNumbers(board02).get(T4)).toBe(4);
-    expect(sharedRequirement(board02)).toBe("导出支持 Excel");
+  });
+
+  it("names what is stuck once on the card and lists a sub-requirement as one row", () => {
+    const SUB = "req-launch" as LanGroupRequirementId;
+    const sub = requirement({
+      id: SUB,
+      parentId: REQ,
+      title: "上线",
+      reviewer: { type: "member", memberId: LISI },
+    });
+    // 小王 offers no AI, so this one cannot start.
+    const deploy = task({
+      id: "task-deploy" as LanGroupTaskId,
+      title: "部署",
+      assignee: { type: "member-ai", memberId: XIAOWANG },
+      column: "todo",
+    });
+    const notes = task({
+      id: "task-notes" as LanGroupTaskId,
+      title: "写上线说明",
+      requirementId: SUB,
+      assignee: { type: "member", memberId: XIAOWANG },
+      review: { mode: "with-parent" },
+      column: "review",
+    });
+    const byId = indexTasks([deploy, notes], [sub]);
+    const card = boardCards(byId)[0]!;
+    expect(card.rollup.waitingOn).toMatchObject({ type: "blocked", taskId: deploy.id });
+    const rows = cardRows(card, byId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      kind: "sub",
+      requirement: { id: SUB },
+      rollup: { waitingOn: { type: "review", by: { type: "member", memberId: LISI } } },
+    });
+  });
+
+  it("lays out a requirement's plan and where each task can move", () => {
+    const SUB = "req-export" as LanGroupRequirementId;
+    const sub = requirement({ id: SUB, parentId: REQ, title: "导出功能" });
+    const id = (value: string) => value as LanGroupTaskId;
+    const plan = [
+      task({
+        id: id("a"),
+        title: "A",
+        requirementId: SUB,
+        assignee: { type: "group-ai" },
+        column: "todo",
+      }),
+      task({
+        id: id("handed"),
+        title: "Handed out",
+        requirementId: SUB,
+        order: 2,
+        assignee: { type: "group-ai" },
+        column: "todo",
+        origin: {
+          dispatchedBy: { type: "group-ai" },
+          parentTaskId: id("a"),
+          rootTaskId: id("a"),
+          depth: 1,
+        },
+      }),
+      task({
+        id: id("b"),
+        title: "B",
+        requirementId: SUB,
+        order: 1,
+        assignee: { type: "group-ai" },
+        column: "todo",
+      }),
+      task({ id: id("direct"), title: "Direct", assignee: { type: "group-ai" }, column: "todo" }),
+      task({
+        id: id("gone"),
+        title: "Archived",
+        assignee: { type: "group-ai" },
+        column: "todo",
+        archivedAt: "2026-12-04T02:00:00.000Z",
+      }),
+    ];
+    const rows = planRows(requirements[0]!, indexTasks(plan, [sub]));
     expect(
-      sharedRequirement([
-        ...board02,
-        task({ ...board02[0]!, id: "x" as LanGroupTaskId, requirement: null }),
-      ]),
-    ).toBeNull();
+      rows.map((row) =>
+        row.kind === "sub"
+          ? ["sub", row.requirement.id]
+          : [row.task.id, row.depth, row.upAfter, row.downAfter],
+      ),
+    ).toEqual([
+      ["sub", SUB],
+      ["a", 1, undefined, "b"],
+      ["handed", 2, undefined, undefined],
+      ["b", 1, null, undefined],
+      ["direct", 0, undefined, undefined],
+    ]);
+  });
+
+  it("reviews a new task with its sub-requirement, else by its requester, never by its doer", () => {
+    const sub = requirement({
+      id: "req-sub" as LanGroupRequirementId,
+      parentId: REQ,
+      title: "Sub",
+    });
+    const me = { type: "member", memberId: LISI } as const;
+    expect(defaultTaskReview(sub, { type: "group-ai" }, LISI, ZHANGSAN)).toEqual({
+      mode: "with-parent",
+    });
+    expect(defaultTaskReview(null, { type: "group-ai" }, LISI, ZHANGSAN)).toEqual({ mode: "none" });
+    expect(defaultTaskReview(requirements[0]!, me, LISI, ZHANGSAN)).toEqual({
+      mode: "reviewer",
+      reviewer: { type: "member", memberId: ZHANGSAN },
+    });
+    expect(defaultTaskReview(null, me, LISI, ZHANGSAN)).toEqual({ mode: "none" });
+  });
+
+  it("lists archived requirements, and archived tasks whose requirement is still on the board", () => {
+    const OLD = "req-old" as LanGroupRequirementId;
+    const archivedAt = "2026-12-04T02:00:00.000Z";
+    const old = requirement({ id: OLD, title: "旧需求", archivedAt });
+    const underOld = task({
+      id: "task-under-old" as LanGroupTaskId,
+      title: "Under the old one",
+      requirementId: OLD,
+      assignee: { type: "group-ai" },
+      column: "todo",
+      archivedAt,
+    });
+    const alone = { ...underOld, id: "task-alone" as LanGroupTaskId, requirementId: null };
+    const { requirements: gone, tasks } = archivedEntries(indexTasks([underOld, alone], [old]));
+    expect(gone.map((entry) => entry.id)).toEqual([OLD]);
+    expect(tasks.map((entry) => entry.id)).toEqual(["task-alone"]);
   });
 
   it("names who a task is for, and what it waits on", () => {
@@ -157,8 +350,8 @@ describe("group board view", () => {
     expect(
       assigneeView({ type: "member", memberId: "member-gone" as LanGroupMemberId }, members, LISI),
     ).toEqual({ kind: "person", name: null, isMe: false });
-    expect(waitTitles(board02[3]!, byId)).toEqual(["补导出测试"]);
-    expect(waitTitles(board02[0]!, byId)).toEqual([]);
+    expect(pendingWaitTitles(board02[3]!, byId)).toEqual(["补导出测试"]);
+    expect(pendingWaitTitles(board02[0]!, byId)).toEqual([]);
     expect(firstLine(board02[0]!.details)).toBe("订单号、金额、下单时间");
     expect(firstLine("  \n ")).toBeNull();
   });
@@ -169,28 +362,87 @@ describe("group board view", () => {
     const byId = indexTasks(board03);
     expect(myTaskAction(board03[3]!, LISI, byId)).toBe("review");
     expect(myTaskAction(board03[3]!, ZHANGSAN, byId)).toBeNull();
-    expect(pendingWaitTitles(board03[3]!, byId)).toEqual([]);
-    expect(canReturnReview(board03[3]!, byId)).toBe(true);
-    // A person's work goes back too; work taken off the board does not.
-    const personReview = task({ ...board03[3]!, reviews: [T1], waitsOn: [T1] });
-    expect(canReturnReview(personReview, byId)).toBe(true);
-    const removed = indexTasks(
-      board03.map((entry) =>
-        entry.id === T1 ? { ...entry, archivedAt: "2026-12-04T02:00:00Z" } : entry,
-      ),
-    );
-    expect(canReturnReview(personReview, removed)).toBe(false);
+    // Delivered, it is the reviewer's turn, not the doer's.
+    expect(myTaskAction(board03[3]!, XIAOWANG, byId)).toBeNull();
+    expect(myTaskAction(board03[2]!, XIAOWANG, byId)).toBe("review");
+  });
+
+  it("opens a sub-requirement's whole review once all its tasks are delivered", () => {
+    const SUB = "req-excel-export" as LanGroupRequirementId;
+    const sub = requirement({
+      id: SUB,
+      parentId: REQ,
+      title: "导出功能",
+      reviewer: { type: "member", memberId: LISI },
+    });
+    const code = task({
+      id: "task-code" as LanGroupTaskId,
+      title: "Code",
+      requirementId: SUB,
+      assignee: { type: "group-ai" },
+      review: { mode: "with-parent" },
+      column: "review",
+    });
+    const notes = task({
+      id: "task-notes" as LanGroupTaskId,
+      title: "Notes",
+      requirementId: SUB,
+      assignee: { type: "member", memberId: XIAOWANG },
+      review: { mode: "with-parent" },
+      column: "todo",
+    });
+    let byId = indexTasks([code, notes], [sub]);
+    expect(myTaskAction(code, LISI, byId)).toBeNull();
+    expect(nextStep(code, byId, ZHANGSAN)).toEqual({ kind: "delivery", assignee: notes.assignee });
+    expect(wholeReview(sub, byId).open).toBe(false);
+    expect(myReviews(byId, LISI)).toEqual([]);
+    const delivered = { ...notes, column: "review" as const };
+    byId = indexTasks([code, delivered], [sub]);
+    expect(myTaskAction(code, LISI, byId)).toBe("review");
+    expect(myTaskAction(delivered, LISI, byId)).toBe("review");
+    // One review for both, on the whole review's page.
+    expect(myReviews(byId, LISI)).toEqual([
+      { type: "requirement", requirementId: SUB, reviewer: sub.reviewer },
+    ]);
+    expect(wholeReview(sub, byId).items.map((entry) => entry.id)).toEqual([code.id, notes.id]);
+    expect(canSettleWholeReview(sub, LISI, ZHANGSAN, members)).toBe(true);
+    expect(canSettleWholeReview(sub, ZHANGSAN, ZHANGSAN, members)).toBe(false);
+    // The reviewer left: the requirement's requester or the owner stands in.
+    const withoutLisi = members.filter((member) => member.id !== LISI);
+    expect(canSettleWholeReview(sub, ZHANGSAN, ZHANGSAN, withoutLisi)).toBe(true);
+    expect(canSettleWholeReview(sub, XIAOWANG, ZHANGSAN, withoutLisi)).toBe(false);
+    const snapshot = {
+      group: {
+        id: "group-export" as LanGroupId,
+        name: "导出改造小组",
+        ownerMemberId: ZHANGSAN,
+        createdAt: "2026-12-04T01:00:00.000Z",
+        groupAi: { projectLabel: null, directCommanders: [] },
+      },
+      me: LISI,
+      members,
+      messages: [],
+      requirements: [...requirements, sub],
+      tasks: [code, delivered],
+      drafts: [],
+      lastSeq: 1,
+      readSeq: 1,
+      inviteUrl: null,
+    } satisfies LanGroupSnapshot;
+    expect(todoItems(snapshot, [])).toEqual([
+      { kind: "whole-review", requirementId: SUB, title: "导出支持 Excel · 导出功能" },
+    ]);
   });
 
   it("lets a review's requester or the owner settle it for its AI or a reviewer who left", () => {
-    const aiReview = {
+    const aiReview: LanGroupTask = {
       ...board03[3]!,
-      assignee: { type: "group-ai" as const },
+      review: { mode: "reviewer", reviewer: { type: "group-ai" } },
       requestedBy: XIAOWANG,
     };
     const board = board03.map((entry) => (entry.id === T4 ? aiReview : entry));
     const byId = indexTasks(board);
-    expect(settlesReviewInStead(aiReview, XIAOWANG, ZHANGSAN, byId, members)).toBe(true);
+    expect(settlesReviewInStead(aiReview, XIAOWANG, ZHANGSAN, byId, members)).toBe(false);
     expect(settlesReviewInStead(aiReview, ZHANGSAN, ZHANGSAN, byId, members)).toBe(true);
     expect(settlesReviewInStead(aiReview, LISI, ZHANGSAN, byId, members)).toBe(false);
     const lisiReview = board03[3]!;
@@ -201,39 +453,34 @@ describe("group board view", () => {
     expect(
       settlesReviewInStead(lisiReview, ZHANGSAN, ZHANGSAN, indexTasks(board03), withoutLisi),
     ).toBe(true);
-    // A review passed after its AI failed is not retried.
-    const failedThenPassed = { ...aiReview, column: "done" as const, progress: failedRound(0) };
-    expect(canRetry(failedThenPassed, ZHANGSAN, ZHANGSAN)).toBe(false);
-    expect(canRetry({ ...failedThenPassed, column: "review" }, ZHANGSAN, ZHANGSAN)).toBe(true);
     expect(nextStep(aiReview, byId, ZHANGSAN)).toEqual({ kind: "ai-review" });
-    expect(nextStep(board[2]!, byId, ZHANGSAN)).toEqual({ kind: "ai-review" });
+    expect(nextStep(board[2]!, byId, ZHANGSAN)).toEqual({ kind: "review", reviewer: XIAOWANG });
     // Its AI ended the round without a verdict: its requester settles it.
     const undecided = {
       ...aiReview,
-      progress: { ...failedRound(0), stage: "awaiting-review" as const },
+      reviewProgress: { ...failedRound(0), stage: "awaiting-review" as const },
     };
-    expect(nextStep(undecided, byId, ZHANGSAN)).toEqual({ kind: "review", reviewer: XIAOWANG });
+    const undecidedBoard = board03.map((entry) => (entry.id === T4 ? undecided : entry));
+    expect(nextStep(undecided, indexTasks(undecidedBoard), ZHANGSAN)).toEqual({
+      kind: "review",
+      reviewer: XIAOWANG,
+    });
+    const failedReview = { ...aiReview, reviewProgress: failedRound(0) };
+    const failedBoard = board03.map((entry) => (entry.id === T4 ? failedReview : entry));
+    expect(nextStep(failedReview, indexTasks(failedBoard), ZHANGSAN)).toEqual({ kind: "failed" });
   });
 
   it("waits for its review once a person delivered work someone accepts", () => {
     const delivered = task({
       id: "task-notes" as LanGroupTaskId,
       title: "写发布说明",
-      kind: "work",
       assignee: { type: "member", memberId: XIAOWANG },
+      review: LISI_REVIEWS,
       column: "review",
     });
-    const check = task({
-      id: "task-notes-check" as LanGroupTaskId,
-      title: "写发布说明",
-      kind: "review",
-      assignee: { type: "member", memberId: LISI },
-      reviews: [delivered.id],
-      column: "review",
-    });
-    const byId = indexTasks([delivered, check]);
+    const byId = indexTasks([delivered]);
     expect(myTaskAction(delivered, XIAOWANG, byId)).toBeNull();
-    expect(myTaskAction(check, LISI, byId)).toBe("review");
+    expect(myTaskAction(delivered, LISI, byId)).toBe("review");
     expect(nextStep(delivered, byId, ZHANGSAN)).toEqual({ kind: "review", reviewer: LISI });
   });
 
@@ -241,7 +488,6 @@ describe("group board view", () => {
     const own = task({
       id: "task-own" as LanGroupTaskId,
       title: "核对样本",
-      kind: "work",
       assignee: { type: "member", memberId: XIAOWANG },
       waitsOn: [T3],
       column: "todo",
@@ -254,11 +500,6 @@ describe("group board view", () => {
     expect(myTaskAction(own, LISI, indexTasks([...after, own]))).toBeNull();
     expect(myTaskAction(board02[2]!, LISI, indexTasks(board02))).toBeNull();
     expect(myTaskAction(board02[0]!, XIAOWANG, indexTasks(board02))).toBeNull();
-  });
-
-  it("loads screenshots only where the group's files are reachable", () => {
-    expect(attachmentUrl("att 1", true)).toBe("/lan-group/v1/attachments/att%201");
-    expect(attachmentUrl("att-1", false)).toBeNull();
   });
 
   it("reads a pull request's number from its link", () => {
@@ -301,11 +542,11 @@ describe("group board view", () => {
       approver: ZHANGSAN,
     });
     const atReview = board02.map((entry) =>
-      entry.id === T3 || entry.id === T4 ? { ...entry, column: "review" as const } : entry,
+      entry.id === T3 || entry.id === T4 ? delivered(entry) : entry,
     );
     expect(nextStep(atReview[2]!, indexTasks(atReview), ZHANGSAN)).toEqual({
       kind: "review",
-      reviewer: LISI,
+      reviewer: XIAOWANG,
     });
     expect(nextStep(atReview[3]!, indexTasks(atReview), ZHANGSAN)).toEqual({
       kind: "review",
@@ -318,7 +559,6 @@ describe("group board view", () => {
     const mine = task({
       id: "task-mine" as LanGroupTaskId,
       title: "Mine",
-      kind: "work",
       assignee: { type: "member", memberId: XIAOWANG },
       column: "todo",
     });
@@ -336,7 +576,7 @@ describe("group board view", () => {
     expect(canRetry(failed, ZHANGSAN, ZHANGSAN)).toBe(true);
     expect(canRetry(failed, XIAOWANG, ZHANGSAN)).toBe(false);
     expect(canRetry(board02[2]!, LISI, ZHANGSAN)).toBe(false);
-    // The review waits on it, so it stays.
+    // The release waits on it, so it stays.
     expect(canRemove(failed, ZHANGSAN, ZHANGSAN, byId)).toBe(false);
     const alone = indexTasks([failed]);
     expect(canRemove(failed, ZHANGSAN, ZHANGSAN, alone)).toBe(true);
@@ -352,6 +592,7 @@ describe("group board view", () => {
   it("lets the requester or the owner change a task until it starts, and says what waits on it", () => {
     const failed = { ...board02[2]!, column: "todo" as const, progress: failedRound(0) };
     const review = board02.find((entry) => entry.id === T4)!;
+    // 张三 asked for it; it is not a review task any more, just the release.
     // 张三 asked for these tasks and owns the group; 小王 neither.
     expect(taskChangeAccess(review, ZHANGSAN, ZHANGSAN)).toBe("any");
     expect(taskChangeAccess({ ...review, requestedBy: XIAOWANG }, XIAOWANG, ZHANGSAN)).toBe("any");
@@ -393,7 +634,6 @@ describe("group board view", () => {
     const forLisi = task({
       id: "task-lisi" as LanGroupTaskId,
       title: "Check the totals",
-      kind: "work",
       assignee: { type: "member", memberId: LISI },
       column: "todo",
     });
@@ -444,12 +684,11 @@ describe("group board view", () => {
 
   it("collects what waits for me and the newest tasks", () => {
     const atReview = board02.map((entry) =>
-      entry.id === T3 || entry.id === T4 ? { ...entry, column: "review" as const } : entry,
+      entry.id === T3 || entry.id === T4 ? delivered(entry) : entry,
     );
     const mine = task({
       id: "task-mine" as LanGroupTaskId,
       title: "Sign off the format",
-      kind: "work",
       assignee: { type: "member", memberId: LISI },
       column: "todo",
       updatedAt: "2026-12-04T03:00:00.000Z",
@@ -465,6 +704,7 @@ describe("group board view", () => {
       me: LISI,
       members,
       messages: [],
+      requirements,
       tasks: [...atReview, mine],
       drafts: [
         {
@@ -472,8 +712,12 @@ describe("group board view", () => {
           title: "CSV samples",
           requestedBy: LISI,
           sourceMessageId: null,
+          source: { discussion: null, docs: [] },
+          subRequirements: [],
           tasks: [],
           status: "pending",
+          confirmedBy: null,
+          confirmedAt: null,
           createdAt: "2026-12-04T01:00:00.000Z",
         },
       ],
@@ -493,14 +737,90 @@ describe("group board view", () => {
     } as unknown as LanGroupAiRequest;
     expect(todoItems(snapshot, [request, elsewhere])).toEqual([
       { kind: "approve", taskId: T3, title: "补导出测试" },
-      { kind: "review", taskId: T4, title: "验收 Excel 导出" },
+      { kind: "review", taskId: T4, title: "上线 Excel 导出" },
+      { kind: "draft", draftId: "draft-1", title: "CSV samples" },
       { kind: "task", taskId: mine.id, title: "Sign off the format" },
     ]);
-    // Only the owner confirms drafts.
+    for (const kind of ["proposal", "confirm"] as const) {
+      const action = {
+        id: "action-1",
+        kind,
+        status: "pending",
+        deciders: [LISI],
+        items: [{ title: "Export" }],
+      } as unknown as NonNullable<LanGroupSnapshot["aiActions"]>[number];
+      expect(todoItems({ ...snapshot, aiActions: [action] }, [])).toContainEqual({
+        kind: "action",
+        actionId: "action-1",
+        title: "Export",
+      });
+      expect(
+        todoItems({ ...snapshot, me: ZHANGSAN, aiActions: [action] }, []).some(
+          (item) => item.kind === "action",
+        ),
+      ).toBe(false);
+    }
+    // The owner can also confirm the requester’s draft.
     expect(todoItems({ ...snapshot, me: ZHANGSAN }, [])).toEqual([
       { kind: "draft", draftId: "draft-1", title: "CSV samples" },
     ]);
     expect(recentTasks(snapshot.tasks, 2).map((entry) => entry.id)).toEqual([mine.id, T1]);
+  });
+
+  it("resolves a review job to the requirement and uses its review round and AI", () => {
+    const req = requirement({
+      id: REQ,
+      title: "Release",
+      reviewRound: 4,
+      reviewer: { type: "member-ai", memberId: LISI },
+    });
+    const entry = {
+      ...board03[0]!,
+      column: "review" as const,
+      review: { mode: "with-parent" as const },
+    };
+    const snapshot = {
+      group: { id: "group-export", ownerMemberId: ZHANGSAN },
+      me: LISI,
+      members,
+      tasks: [entry],
+      requirements: [req],
+      drafts: [],
+    } as unknown as LanGroupSnapshot;
+    const request = {
+      job: { groupId: "group-export", taskId: "review:req-excel", round: 4 },
+    } as unknown as LanGroupAiRequest;
+    expect(todoItems(snapshot, [request])).toContainEqual({
+      kind: "approve",
+      taskId: "review:req-excel",
+      title: "Release",
+      selection: { type: "review", requirementId: REQ },
+    });
+    expect(myReviews(indexSnapshot(snapshot), LISI, ZHANGSAN, [request])).toMatchObject([
+      { type: "requirement", requirementId: REQ },
+    ]);
+  });
+
+  it("blocks a substitute reviewer from settling their own delivery", () => {
+    const req = requirement({ id: REQ, title: "Release", reviewer: { type: "group-ai" } });
+    const own = { ...board03[0]!, assignee: { type: "member" as const, memberId: ZHANGSAN } };
+    expect(canSettleWholeReview(req, ZHANGSAN, ZHANGSAN, members, [own])).toBe(false);
+  });
+
+  it("groups requirement tasks once when building cards and their plan", () => {
+    const index = indexTasks(board02.map((task) => ({ ...task, waitsOn: [], column: "done" })));
+    let scans = 0;
+    const values = index.tasks.values.bind(index.tasks);
+    Object.defineProperty(index.tasks, "values", {
+      value: () => {
+        scans++;
+        return values();
+      },
+    });
+    const cards = boardCards(index);
+    cardRows(cards[0]!, index);
+    planRows(requirements[0]!, index);
+    expect(scans).toBe(0);
   });
 
   it("lists AI requests and task changes I am asked to settle", () => {
@@ -533,6 +853,7 @@ describe("group board view", () => {
       me: ZHANGSAN,
       members,
       messages: [],
+      requirements,
       tasks: board02,
       drafts: [],
       jobRequests: [
@@ -563,7 +884,7 @@ describe("group board view", () => {
       column: "todo" as const,
       progress: { ...failedRound(0), stage: "waiting-approval" as const, summary: null },
     };
-    const atReview = { ...board02[3]!, column: "review" as const };
+    const atReview = delivered(board02[3]!);
     const snapshot = {
       group: {
         id: "group-export" as LanGroupId,
@@ -575,13 +896,14 @@ describe("group board view", () => {
       me: LISI,
       members,
       messages: [],
+      requirements,
       tasks: [board02[0]!, board02[1]!, waiting, atReview],
       drafts: [],
       lastSeq: 1,
       readSeq: 1,
       inviteUrl: null,
     } satisfies LanGroupSnapshot;
-    // 李四 runs the AI that waits, and reviews the work.
+    // 李四 runs the AI that waits, and reviews the release.
     expect(myTurns(snapshot).map((turn) => [turn.kind, turn.task.id])).toEqual([
       ["approve", T3],
       ["review", T4],

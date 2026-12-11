@@ -28,6 +28,7 @@ const snapshot = (lastSeq: number): LanGroupSnapshot =>
     me: "me" as LanGroupMemberId,
     members: [],
     messages: [],
+    requirements: [],
     tasks: [],
     drafts: [],
     lastSeq,

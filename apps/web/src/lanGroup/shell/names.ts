@@ -21,9 +21,9 @@ export function memberName(
   );
 }
 
-/** Real name and job title, as one line under a member's name. */
+/** The job title, as one line under a member's name. */
 export function profileLine(member: LanGroupMember): string {
-  return [member.realName, member.jobTitle].filter(Boolean).join(" · ");
+  return member.jobTitle ?? "";
 }
 
 export function groupAiName(resolve: MessageResolver = m): string {

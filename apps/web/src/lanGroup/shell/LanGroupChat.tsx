@@ -1,16 +1,26 @@
 import type {
   LanGroupActor,
   LanGroupId,
+  LanGroupMember,
+  LanGroupMemberId,
   LanGroupMessage,
   LanGroupMessageId,
   LanGroupSnapshot,
   LanGroupTaskId,
 } from "@t3tools/contracts";
-import { BotIcon, ReplyIcon, UserRoundIcon } from "lucide-react";
-import { T, useGT, useMessages } from "gt-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { BotIcon, CheckCheckIcon, ReplyIcon, UserRoundIcon } from "lucide-react";
+import { T, useGT, useLocale, useMessages } from "gt-react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { Button } from "../../components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { observeIntersection } from "../../lib/observeIntersection";
@@ -19,7 +29,14 @@ import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { LanGroupMessageCardView } from "../ai/LanGroupMessageCardView";
 import { sendLanGroupCommand } from "../client/hooks";
 import { mentionsMember, type LanGroupViewState } from "../client/reduce";
-import { readSeqToMark } from "./chatRead";
+import {
+  joinSeqs,
+  messageReaders,
+  readCount,
+  readerLabels,
+  readSeqToMark,
+  seenUpTo,
+} from "./chatRead";
 import { LanGroupComposer } from "./LanGroupComposer";
 import { LanGroupMessageFiles } from "./LanGroupFiles";
 import { LanGroupMarkdown } from "./LanGroupMarkdown";
@@ -53,6 +70,63 @@ function ActorGlyph({ actor }: { readonly actor: LanGroupActor }) {
   );
 }
 
+interface ReadLineProps {
+  readonly message: LanGroupMessage;
+  readonly snapshot: LanGroupSnapshot;
+  readonly joins: ReadonlyMap<LanGroupMemberId, number>;
+}
+
+/** Who has read the message and who has not; only built while its tooltip is open. */
+function ReaderNames({ message, snapshot, joins }: ReadLineProps) {
+  const gt = useGT();
+  const locale = useLocale();
+  const { read, unread } = messageReaders(snapshot.members, snapshot.me, message.seq, joins);
+  const labels = readerLabels(snapshot.members);
+  const names = (members: ReadonlyArray<LanGroupMember>) =>
+    new Intl.ListFormat(locale, { type: "conjunction", style: "narrow" }).format(
+      members.map((member) => labels.get(member.id) ?? member.name),
+    );
+  return unread.length === 0
+    ? gt("Read by {readers}", { readers: names(read) })
+    : read.length === 0
+      ? gt("Not read by {unread}", { unread: names(unread) })
+      : gt("Read by {readers} · Not read by {unread}", {
+          readers: names(read),
+          unread: names(unread),
+        });
+}
+
+/** Under a message I sent: how many of the other people have read it, and who, on hover. */
+function ReadLine({ message, snapshot, joins }: ReadLineProps) {
+  const gt = useGT();
+  const hasAudience = snapshot.members.some(
+    (member) => member.id !== snapshot.me && message.seq > (joins.get(member.id) ?? 0),
+  );
+  if (!hasAudience) return null;
+  const count = readCount(snapshot.members, snapshot.me, message.seq, joins);
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            tabIndex={0}
+            className="flex items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          />
+        }
+      >
+        <CheckCheckIcon aria-hidden className="size-3.5" />
+        {gt("{count} read", {
+          count,
+          $context: "how many other people in a LAN group have read a message I sent",
+        })}
+      </TooltipTrigger>
+      <TooltipPopup side="top">
+        <ReaderNames message={message} snapshot={snapshot} joins={joins} />
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
 function ChatMessage({
   groupId,
   message,
@@ -62,6 +136,7 @@ function ChatMessage({
   parent,
   time,
   highlighted,
+  joins,
   onReply,
   onOpenTask,
 }: {
@@ -73,6 +148,7 @@ function ChatMessage({
   readonly parent: LanGroupMessage | null;
   readonly time: string;
   readonly highlighted: boolean;
+  readonly joins: ReadonlyMap<LanGroupMemberId, number>;
   readonly onReply: () => void;
   readonly onOpenTask: (taskId: LanGroupTaskId) => void;
 }) {
@@ -158,6 +234,9 @@ function ChatMessage({
             <LanGroupMarkdown
               text={message.text}
               mentions={message.mentions}
+              {...(message.mentionSpans === undefined
+                ? {}
+                : { mentionSpans: message.mentionSpans })}
               candidates={candidates}
               myKey={mentionKey({ type: "member", memberId: snapshot.me })}
             />
@@ -168,6 +247,7 @@ function ChatMessage({
         <LanGroupMessageFiles groupId={groupId} attachments={message.attachments} />
       ) : null}
       {card !== null ? <div className="w-full max-w-xl">{card}</div> : null}
+      {mine ? <ReadLine message={message} snapshot={snapshot} joins={joins} /> : null}
     </article>
   );
 }
@@ -200,6 +280,10 @@ export function LanGroupChat({
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const markedSeqRef = useRef(snapshot.readSeq);
+  // Rows on screen now, and every row that has been on screen while the window was in front.
+  const visibleRef = useRef(new Set<number>());
+  const seenRef = useRef(new Set<number>());
+  const [seenSeq, setSeenSeq] = useState(snapshot.readSeq);
   const focusedTokenRef = useRef<number | null>(null);
   const connected = view.connection === "connected";
 
@@ -209,7 +293,8 @@ export function LanGroupChat({
   const firstUnread = messages.find(
     (message) => message.seq > dividerSeq && !isMine(message, snapshot),
   );
-  const latestSeq = messages.at(-1)?.seq ?? 0;
+  const joins = joinSeqs(messages);
+  const rowSeqs = messages.map((message) => message.seq).join(",");
   const latestId = messages.at(-1)?.id ?? null;
   const lastIsMine = messages.at(-1) !== undefined && isMine(messages.at(-1)!, snapshot);
   const nowMs = Date.parse(`${nowMinute}Z`);
@@ -225,13 +310,47 @@ export function LanGroupChat({
     });
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves my read position on the group host to what is on screen, again after a failed mark once reconnected
+  const noteSeen = useEffectEvent(() => {
+    if (!readAttention()) return;
+    for (const seq of visibleRef.current) seenRef.current.add(seq);
+    const upTo = seenUpTo(messages, snapshot.readSeq, seenRef.current, snapshot.me);
+    setSeenSeq((current) => Math.max(current, upTo));
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watches which message rows the scrolling list shows, so only messages that appeared count as read
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    const visible = visibleRef.current;
+    const stops = rowSeqs.split(",").flatMap((value) => {
+      const row = scroller.querySelector(`[data-seq="${value}"]`);
+      if (row === null) return [];
+      const seq = Number(value);
+      return observeIntersection(
+        row,
+        (entry) => {
+          if (entry.isIntersecting) visible.add(seq);
+          else visible.delete(seq);
+          noteSeen();
+        },
+        { root: scroller },
+      );
+    });
+    return () => {
+      for (const stop of stops) stop();
+      visible.clear();
+    };
+  }, [rowSeqs]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- what is on screen counts once the window comes to the front
+  useEffect(() => {
+    if (attentive) noteSeen();
+  }, [attentive]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves my read position on the group host to what has been on screen, again after a failed mark once reconnected
   useEffect(() => {
     const seq = readSeqToMark({
       attentive,
-      atBottom,
       connected,
-      latestSeq,
+      seenSeq,
       readSeq: snapshot.readSeq,
       markedSeq: markedSeqRef.current,
     });
@@ -241,7 +360,7 @@ export function LanGroupChat({
     void sendLanGroupCommand(groupId, { type: "read.mark", seq }).catch(() => {
       markedSeqRef.current = readSeq;
     });
-  }, [attentive, atBottom, connected, groupId, latestSeq, snapshot.readSeq]);
+  }, [attentive, connected, groupId, seenSeq, snapshot.readSeq]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the newest message in view as a chat does, unless the person scrolled up
   useLayoutEffect(() => {
@@ -287,7 +406,7 @@ export function LanGroupChat({
         ) : (
           <ol className="chat-content-lane flex flex-col gap-4 px-4 pt-4 pb-3">
             {messages.map((message) => (
-              <li key={message.id} className="flex flex-col gap-4">
+              <li key={message.id} data-seq={message.seq} className="flex flex-col gap-4">
                 {message === firstUnread ? (
                   <div
                     data-unread-divider
@@ -314,6 +433,7 @@ export function LanGroupChat({
                     m,
                   )}
                   highlighted={message.id === focusId}
+                  joins={joins}
                   onReply={() => setReplyTo(message)}
                   onOpenTask={onOpenTask}
                 />

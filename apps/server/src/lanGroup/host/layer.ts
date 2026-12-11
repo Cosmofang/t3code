@@ -70,6 +70,19 @@ const makeClient = Effect.gen(function* () {
       owner(groupId).pipe(
         Effect.flatMap((caller) => store.readAttachment(groupId, attachmentId, caller.memberId)),
       ),
+    (groupId, memberId, requestId, command) =>
+      store.member(groupId, memberId).pipe(
+        Effect.flatMap((caller) =>
+          caller === null || caller.removed
+            ? Effect.fail(
+                new LanGroupError({
+                  message: "This group does not know this member any more.",
+                  code: "unauthorized",
+                }),
+              )
+            : dispatcher.dispatch(caller, requestId, command),
+        ),
+      ),
   );
   yield* uplink.registerRemote(
     (groupId, command) =>

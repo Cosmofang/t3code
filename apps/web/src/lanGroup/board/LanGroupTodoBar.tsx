@@ -1,4 +1,4 @@
-import type { LanGroupId, LanGroupSnapshot, LanGroupTaskId } from "@t3tools/contracts";
+import type { LanGroupId, LanGroupSnapshot } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
   BellDotIcon,
@@ -10,30 +10,37 @@ import {
 } from "lucide-react";
 
 import { requestMessageFocus } from "../shell/mentionAlerts";
+import type { LanGroupBoardSelection } from "../slots";
 import { type TodoItem, todoItems } from "./lanGroupBoard.logic";
 import { usePendingAiRequests } from "./localAi";
 
 /**
  * "Waiting for you" at the top of the group page: jobs my AI waits for my yes on, AI requests and
- * task changes I settle, reviews for me, drafts I confirm as the owner, and my own tasks that can
- * start. A click goes to the card in the chat or to the task on the board.
+ * task changes I settle, reviews for me (a whole review opens on its page), drafts I confirm as
+ * the owner, and my own tasks that can start. A click goes to the card in the chat or to the
+ * board.
  */
 export function LanGroupTodoBar({
   groupId,
   snapshot,
-  onOpenTask,
+  onOpen,
 }: {
   readonly groupId: LanGroupId;
   readonly snapshot: LanGroupSnapshot;
-  readonly onOpenTask: (taskId: LanGroupTaskId) => void;
+  readonly onOpen: (selection: LanGroupBoardSelection) => void;
 }) {
   const gt = useGT();
-  const items = todoItems(snapshot, usePendingAiRequests());
+  const pending = usePendingAiRequests();
+  const items = todoItems(snapshot, pending);
   if (items.length === 0) return null;
 
   const open = (item: TodoItem) => {
+    if (item.kind === "whole-review") {
+      onOpen({ type: "review", requirementId: item.requirementId });
+      return;
+    }
     if (item.kind === "review" || item.kind === "task") {
-      onOpenTask(item.taskId);
+      onOpen({ type: "task", taskId: item.taskId });
       return;
     }
     const card = snapshot.messages.find(({ card }) => {
@@ -46,6 +53,8 @@ export function LanGroupTodoBar({
             card.jobId === item.jobId &&
             card.requestId === item.requestId
           );
+        case "action":
+          return card?.type === "ai-action" && card.actionId === item.actionId;
         case "change":
           return card?.type === "task-change" && card.proposalId === item.proposalId;
         case "approve":
@@ -53,7 +62,9 @@ export function LanGroupTodoBar({
       }
     });
     if (card !== undefined) requestMessageFocus(groupId, card.id);
-    else if (item.kind !== "draft") onOpenTask(item.taskId);
+    else if (item.kind === "approve" && item.selection) onOpen(item.selection);
+    else if (item.kind !== "draft" && item.kind !== "action")
+      onOpen({ type: "task", taskId: item.taskId });
   };
 
   return (
@@ -70,9 +81,9 @@ export function LanGroupTodoBar({
         const Icon =
           item.kind === "approve" || item.kind === "request"
             ? BotIcon
-            : item.kind === "change"
+            : item.kind === "change" || item.kind === "action"
               ? PencilIcon
-              : item.kind === "review"
+              : item.kind === "review" || item.kind === "whole-review"
                 ? ClipboardCheckIcon
                 : item.kind === "draft"
                   ? ListChecksIcon
@@ -82,23 +93,29 @@ export function LanGroupTodoBar({
             ? gt("Accept “{title}” for your AI", { title: item.title })
             : item.kind === "request"
               ? gt("Answer the AI working on “{title}”", { title: item.title })
-              : item.kind === "change"
+              : item.kind === "change" || item.kind === "action"
                 ? gt("Decide on a change to “{title}”", { title: item.title })
                 : item.kind === "review"
                   ? gt("Review “{title}”", { title: item.title })
-                  : item.kind === "draft"
-                    ? gt("Confirm the draft “{title}”", { title: item.title })
-                    : gt("Do “{title}”", { title: item.title });
+                  : item.kind === "whole-review"
+                    ? gt("Review “{title}” as a whole", { title: item.title })
+                    : item.kind === "draft"
+                      ? gt("Confirm the draft “{title}”", { title: item.title })
+                      : gt("Do “{title}”", { title: item.title });
         return (
           <button
             key={
               item.kind === "draft"
                 ? item.draftId
-                : item.kind === "request"
-                  ? `request:${item.jobId}:${item.requestId}`
-                  : item.kind === "change"
-                    ? item.proposalId
-                    : `${item.kind}:${item.taskId}`
+                : item.kind === "action"
+                  ? item.actionId
+                  : item.kind === "request"
+                    ? `request:${item.jobId}:${item.requestId}`
+                    : item.kind === "change"
+                      ? item.proposalId
+                      : item.kind === "whole-review"
+                        ? `whole-review:${item.requirementId}`
+                        : `${item.kind}:${item.taskId}`
             }
             type="button"
             onClick={() => open(item)}

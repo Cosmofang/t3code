@@ -1,7 +1,5 @@
 import type {
   LanGroupAssignee,
-  LanGroupDraft,
-  LanGroupDraftTask,
   LanGroupId,
   LanGroupMember,
   LanGroupMessageCard,
@@ -14,39 +12,36 @@ import {
   BotIcon,
   CheckIcon,
   ExternalLinkIcon,
-  ListTodoIcon,
   UserIcon,
   UserMinusIcon,
   UserPlusIcon,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
-import { toastManager } from "../../components/ui/toast";
 import { cn } from "../../lib/utils";
-import { sendLanGroupCommand } from "../client/hooks";
 import { indexTasks, nextStep } from "../board/lanGroupBoard.logic";
 import { LanGroupTaskActions } from "../board/LanGroupTaskActions";
 import { NextStepNote, OriginNote } from "../board/LanGroupTaskMarks";
 import type { LanGroupMessageCardViewProps } from "../slots";
 import {
   assigneeName,
-  canDecideDraft,
-  draftRows,
   memberEventLine,
   PROGRESS_STEPS,
   progressCardView,
   type ProgressCardStatus,
   type ProgressStep,
 } from "./cards.logic";
+import { LanGroupAiActionCard } from "./LanGroupAiActionCard";
+import { LanGroupDraftCard } from "./LanGroupDraftCard";
 import { LanGroupJobRequestCard } from "./LanGroupJobRequestCard";
 import { LanGroupTaskChangeCard } from "./LanGroupTaskChangeCard";
 
 /**
- * AI line ④: a card message in the chat: the task draft (confirm / discard, owner only), the AI
- * progress card that updates in place, and member join/leave lines.
+ * A card message in the chat: the group AI's task draft and board changes, the AI progress card
+ * that updates in place, and member join/leave lines.
  */
 export function LanGroupMessageCardView({
   groupId,
@@ -62,7 +57,12 @@ export function LanGroupMessageCardView({
       return draft === undefined ? (
         <MissingCard />
       ) : (
-        <DraftCard groupId={groupId} draft={draft} snapshot={snapshot} />
+        <LanGroupDraftCard
+          groupId={groupId}
+          draft={draft}
+          snapshot={snapshot}
+          onOpenTask={onOpenTask}
+        />
       );
     }
     case "task-progress": {
@@ -73,6 +73,10 @@ export function LanGroupMessageCardView({
         <ProgressCard groupId={groupId} task={task} snapshot={snapshot} onOpenTask={onOpenTask} />
       );
     }
+    case "ai-action":
+      return (
+        <LanGroupAiActionCard groupId={groupId} actionId={card.actionId} snapshot={snapshot} />
+      );
     case "member-event":
       return <MemberEventLine card={card} snapshot={snapshot} />;
     case "job-request":
@@ -150,144 +154,6 @@ function AssigneeLabel({
   );
 }
 
-function DraftCard({
-  groupId,
-  draft,
-  snapshot,
-}: {
-  readonly groupId: LanGroupId;
-  readonly draft: LanGroupDraft;
-  readonly snapshot: LanGroupSnapshot;
-}) {
-  const gt = useGT();
-  const [sending, setSending] = useState<"draft.confirm" | "draft.discard" | null>(null);
-  const rows = draftRows(draft);
-  const canDecide = canDecideDraft(snapshot, draft);
-  // What each task tells whoever does it is open while the owner decides, so nothing is hidden.
-  const [shown, setShown] = useState<boolean | null>(null);
-  const detailsShown = shown ?? canDecide;
-  const hasDetails = rows.some(
-    (row) => row.task.details.trim() !== "" || row.task.acceptanceCriteria.length > 0,
-  );
-  const decide = async (type: "draft.confirm" | "draft.discard") => {
-    setSending(type);
-    try {
-      await sendLanGroupCommand(groupId, { type, draftId: draft.id });
-    } catch (error) {
-      toastManager.add({
-        type: "error",
-        title:
-          type === "draft.confirm"
-            ? gt("Could not put the draft on the group board")
-            : gt("Could not discard the draft"),
-        description: error instanceof Error ? error.message : undefined,
-      });
-    } finally {
-      setSending(null);
-    }
-  };
-  const badge =
-    draft.status === "pending" ? (
-      <Badge variant="warning">{gt("Waiting for the owner")}</Badge>
-    ) : draft.status === "confirmed" ? (
-      <Badge variant="success">{gt("On the group board")}</Badge>
-    ) : (
-      <Badge variant="secondary">{gt("Discarded", { $context: "task draft status" })}</Badge>
-    );
-  return (
-    <CardFrame icon={<ListTodoIcon />} title={gt("Task draft")} badge={badge}>
-      <h3
-        className={cn(
-          "text-base font-semibold text-foreground",
-          draft.status === "discarded" && "text-muted-foreground line-through",
-        )}
-      >
-        {draft.title}
-      </h3>
-      <ol className="flex min-w-0 flex-col border-t border-border/60 empty:hidden">
-        {rows.map((row) => (
-          <li
-            key={row.task.ref}
-            className="grid min-h-8 grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,9rem)] items-center gap-x-2 gap-y-1 border-b border-border/60 py-1.5 text-sm"
-          >
-            <span className="text-xs text-muted-foreground tabular-nums">{row.number}.</span>
-            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span className="min-w-0 text-foreground">{row.task.title}</span>
-              {row.task.kind === "review" ? (
-                <Badge variant="info" size="sm">
-                  {gt("Review", { $context: "task kind, a person checks AI work" })}
-                </Badge>
-              ) : null}
-              {row.after.length > 0 ? (
-                <span className="text-xs text-muted-foreground">
-                  {gt("after {steps}", { steps: row.after.join(", ") })}
-                </span>
-              ) : null}
-            </span>
-            <AssigneeLabel assignee={row.task.assignee} members={snapshot.members} />
-            {detailsShown ? <DraftTaskDetails task={row.task} /> : null}
-          </li>
-        ))}
-      </ol>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-2 text-xs text-muted-foreground">
-          {gt("{count, plural, one {{count} task} other {{count} tasks}}", {
-            count: draft.tasks.length,
-          })}
-          {hasDetails ? (
-            <Button size="xs" variant="ghost-muted" onClick={() => setShown(!detailsShown)}>
-              {detailsShown ? <T>Hide details</T> : <T>Show details</T>}
-            </Button>
-          ) : null}
-        </span>
-        {canDecide ? (
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={sending !== null}
-              onClick={() => void decide("draft.discard")}
-            >
-              <T>Discard</T>
-            </Button>
-            <Button
-              size="sm"
-              disabled={sending !== null}
-              onClick={() => void decide("draft.confirm")}
-            >
-              <CheckIcon aria-hidden />
-              <T>Confirm and add to the group board</T>
-            </Button>
-          </div>
-        ) : null}
-      </div>
-    </CardFrame>
-  );
-}
-
-/** The details and acceptance criteria a task's assignee gets. */
-function DraftTaskDetails({ task }: { readonly task: LanGroupDraftTask }) {
-  const details = task.details.trim();
-  if (details === "" && task.acceptanceCriteria.length === 0) return null;
-  return (
-    <div className="col-start-2 col-end-4 flex min-w-0 flex-col gap-1 pb-1 text-xs text-muted-foreground">
-      {details === "" ? null : <p className="whitespace-pre-wrap text-foreground/80">{details}</p>}
-      {task.acceptanceCriteria.length === 0 ? null : (
-        <div className="flex flex-col gap-0.5">
-          <span className="font-medium">
-            <T>Done when</T>
-          </span>
-          <ul className="list-disc pl-4">
-            {task.acceptanceCriteria.map((criterion) => (
-              <li key={criterion}>{criterion}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  );
-}
-
 const STATUS_BADGE: Record<
   ProgressCardStatus,
   "secondary" | "info" | "warning" | "success" | "error"
@@ -317,7 +183,7 @@ function ProgressCard({
   const gt = useGT();
   const members = snapshot.members;
   const card = progressCardView(task);
-  const step = nextStep(task, indexTasks(snapshot.tasks), snapshot.group.ownerMemberId);
+  const step = nextStep(task, indexTasks(snapshot), snapshot.group.ownerMemberId);
   const statusLabel: Record<ProgressCardStatus, string> = {
     waiting: gt("Waiting to start"),
     "waiting-approval": gt("Waiting for approval"),

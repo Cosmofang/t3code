@@ -6,7 +6,7 @@ import type {
   LanGroupMessage,
   LanGroupMessageId,
 } from "@t3tools/contracts";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { assert, describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -112,18 +112,22 @@ describe("LanGroupView", () => {
       .toHaveAttribute("aria-selected", "true");
   });
 
-  it("marks messages read only once the newest is on screen", async () => {
+  it("marks messages read up to the newest one that has been on screen", async () => {
     using group = fakeGroup("zhangsan");
     await using screen = await render(<Group height="h-[320px]" />);
     await expect.element(screen.getByRole("separator")).toBeVisible();
-    // The page in front, but the chat still at the unread divider.
+    // The page in front, the chat at the unread divider: what shows counts, not the rest.
     await textbox().click();
     await expect.element(textbox()).toHaveFocus();
-    expect(group.calls("read.mark")).toEqual([]);
+    await vi.waitFor(() => expect(group.calls("read.mark")).toHaveLength(1));
+    const [first] = group.calls("read.mark");
+    assert(first?.type === "read.mark");
+    expect(first.seq).toBeGreaterThan(6);
+    expect(first.seq).toBeLessThan(9);
     const scroller = screen.getByRole("region", { name: "Chat" }).element().firstElementChild!;
     scroller.scrollTop = scroller.scrollHeight;
     await vi.waitFor(() =>
-      expect(group.calls("read.mark")).toEqual([{ type: "read.mark", seq: 9 }]),
+      expect(group.calls("read.mark").at(-1)).toEqual({ type: "read.mark", seq: 9 }),
     );
   });
 
@@ -166,6 +170,20 @@ describe("LanGroupView", () => {
       }),
     );
     await expect.element(screen.getByText("Replying to 李四")).toBeInTheDocument();
+  });
+
+  it("shows under my own messages how many others have read them, and who on hover", async () => {
+    using _group = fakeGroup("zhangsan");
+    await using screen = await render(<Group />);
+    // 张三 wrote messages 1 and 3; 李四 has read up to 9, 小王 up to 2.
+    await expect.element(screen.getByText("2 read", { exact: true })).toBeVisible();
+    const partly = screen.getByText("1 read", { exact: true });
+    await expect.element(partly).toBeVisible();
+    expect(screen.getByText(/^\d+ read$/).elements()).toHaveLength(2);
+    await partly.hover();
+    await expect
+      .element(page.getByText("Read by 李四 · Not read by 小王", { exact: true }))
+      .toBeVisible();
   });
 
   it("opens the chat at a message a notification asks for", async () => {
@@ -218,31 +236,44 @@ describe("LanGroupView", () => {
     expect(memberScreen.getByRole("button", { name: /^Remove / }).elements()).toHaveLength(0);
   });
 
-  it("lets a member set and clear their real name and job title, shown under their name", async () => {
+  it("lets a member rename themselves, and the new name shows everywhere at once", async () => {
     using member = fakeGroup("lisi");
     await using screen = await render(<Group />);
     await screen.getByRole("tab", { name: "Settings & invite" }).click();
     await expect.element(screen.getByText(LISI)).toBeVisible();
     const save = screen.getByRole("button", { name: "Save" });
+    const name = screen.getByRole("textbox", { name: "Name" });
+    await expect.element(name).toHaveValue("李四");
+    await expect.element(save).toBeDisabled();
+    await name.fill("   ");
     await expect.element(save).toBeDisabled();
 
-    await screen.getByRole("textbox", { name: "Real name" }).fill("  李思思 ");
+    await name.fill("  李思思 ");
     await screen.getByRole("textbox", { name: "Job title" }).fill("测试");
     await save.click();
     expect(member.calls("profile.set")).toEqual([
-      { type: "profile.set", realName: "李思思", jobTitle: "测试" },
+      { type: "profile.set", name: "李思思", jobTitle: "测试" },
     ]);
-    await expect.element(screen.getByText("李思思 · 测试")).toBeVisible();
+    // Saved as trimmed, the field follows the group again instead of holding the spaces.
+    await expect.element(name).toHaveValue("李思思");
+    await expect.element(screen.getByText("测试", { exact: true })).toBeVisible();
     await expect.element(save).toBeDisabled();
 
-    await screen.getByRole("textbox", { name: "Job title" }).fill("");
-    await save.click();
-    expect(member.calls("profile.set").at(-1)).toEqual({
-      type: "profile.set",
-      realName: "李思思",
-      jobTitle: null,
-    });
-    await expect.element(screen.getByText("李思思", { exact: true })).toBeVisible();
+    await screen.getByRole("tab", { name: "Chat" }).click();
+    await expect.element(screen.getByText("李思思 · Member")).toBeInTheDocument();
+    // The member list beside the chat only shows on wide windows, so read it from the page.
+    const panel = screen.container.querySelector('aside[aria-label="Members"]');
+    const panelNames = [...(panel?.querySelectorAll("li .truncate") ?? [])].map(
+      (node) => node.textContent,
+    );
+    expect(panelNames).toContain("李思思");
+    expect(panelNames).toContain("李思思's AI");
+    expect(panelNames).not.toContain("李四");
+    await expect
+      .element(screen.getByRole("button", { name: "Reply to 李思思" }).first())
+      .toBeInTheDocument();
+    await userEvent.type(textbox(), "@李思");
+    await expect.element(page.getByRole("option", { name: "李思思's AI" })).toBeVisible();
   });
 });
 

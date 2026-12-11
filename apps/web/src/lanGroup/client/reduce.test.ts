@@ -1,4 +1,5 @@
 import type {
+  LanGroupMember,
   LanGroupMemberId,
   LanGroupMessage,
   LanGroupMessageId,
@@ -35,6 +36,7 @@ const snapshot = (overrides: Partial<LanGroupSnapshot> = {}): LanGroupSnapshot =
     me,
     members: [],
     messages: [message(1, other)],
+    requirements: [],
     tasks: [],
     drafts: [],
     lastSeq: 1,
@@ -61,6 +63,53 @@ describe("applyLanGroupStreamItem", () => {
     });
     expect(view.snapshot?.messages.map((m) => m.seq)).toEqual([1, 2]);
     expect(view.snapshot?.lastSeq).toBe(2);
+  });
+
+  it("moves the read positions of the members a reads event names, and only theirs", () => {
+    const person = (id: LanGroupMemberId, readSeq: number): LanGroupMember => ({
+      id,
+      name: id,
+      role: "member",
+      client: "desktop",
+      online: true,
+      joinedAt: "2026-12-04T00:00:00.000Z",
+      readSeq,
+      ai: null,
+    });
+    let view = applyLanGroupStreamItem(EMPTY_LAN_GROUP_VIEW, {
+      type: "snapshot",
+      snapshot: snapshot({ members: [person(me, 1), person(other, 1)] }),
+    });
+    view = applyLanGroupStreamItem(view, {
+      type: "event",
+      envelope: {
+        seq: 2,
+        event: { type: "reads.updated", reads: [{ memberId: other, readSeq: 2 }] },
+      },
+    });
+    expect(view.snapshot?.members.map((member) => [member.id, member.readSeq])).toEqual([
+      [me, 1],
+      [other, 2],
+    ]);
+    expect(view.snapshot?.lastSeq).toBe(2);
+    // A late event never moves a position back.
+    view = applyLanGroupStreamItem(
+      applyLanGroupStreamItem(view, {
+        type: "event",
+        envelope: {
+          seq: 3,
+          event: { type: "reads.updated", reads: [{ memberId: other, readSeq: 42 }] },
+        },
+      }),
+      {
+        type: "event",
+        envelope: {
+          seq: 4,
+          event: { type: "reads.updated", reads: [{ memberId: other, readSeq: 32 }] },
+        },
+      },
+    );
+    expect(view.snapshot?.members.find((member) => member.id === other)?.readSeq).toBe(42);
   });
 
   it("marks the view removed and keeps the connection state", () => {

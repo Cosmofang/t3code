@@ -2,6 +2,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useGT } from "gt-react";
 import { AlignLeftIcon, CheckIcon, PinIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
 import { projectIconColorClassName } from "../../projectIconColors";
@@ -30,6 +31,105 @@ export function TaskStateMark({ state }: { readonly state: TaskState }) {
         state === "waiting" && "border border-dashed border-muted-foreground/70",
       )}
     />
+  );
+}
+
+/**
+ * A card on a board column: opens on click or Enter, dimmed once done. `raised` lifts it while
+ * dragged; `selected` marks the card whose detail is open.
+ */
+export function BoardCardFrame({
+  onOpen,
+  done,
+  raised = false,
+  selected = false,
+  label,
+  children,
+}: {
+  readonly onOpen: () => void;
+  readonly done: boolean;
+  readonly raised?: boolean;
+  readonly selected?: boolean;
+  readonly label?: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      aria-current={selected ? "true" : undefined}
+      onClick={onOpen}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpen();
+        }
+      }}
+      className={cn(
+        "flex cursor-pointer flex-col gap-1 rounded-lg border border-border bg-card px-2.5 py-2 text-left outline-none transition-shadow hover:border-ring/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        raised && "shadow-lg",
+        selected && "border-ring/60 shadow-sm",
+        done && "opacity-60",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** A card's title, struck through once the card is done. */
+export function BoardCardTitle({
+  done,
+  children,
+}: {
+  readonly done: boolean;
+  readonly children: ReactNode;
+}) {
+  return (
+    <span
+      className={cn(
+        "min-w-0 flex-1 text-sm leading-5 font-medium break-words text-foreground",
+        done && "font-normal text-muted-foreground line-through decoration-1",
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+/** One task on a card's face: its state mark and title, then `children` at the end of the row. */
+export function BoardCardTaskRow({
+  state,
+  title,
+  onOpen,
+  children,
+}: {
+  readonly state: TaskState;
+  readonly title: ReactNode;
+  readonly onOpen: () => void;
+  readonly children?: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpen();
+      }}
+      onPointerDown={(event) => event.stopPropagation()}
+      className={cn(
+        "flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm py-0.5 text-left text-xs outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        state === "done" || state === "waiting" ? "text-muted-foreground" : "text-foreground",
+      )}
+    >
+      <TaskStateMark state={state} />
+      <span className={cn("min-w-0 flex-1 truncate", state === "done" && "line-through")}>
+        {title}
+      </span>
+      {children}
+    </button>
   );
 }
 
@@ -97,31 +197,9 @@ export function BoardCardItem({
     )
     .slice(0, MAX_TASK_ROWS);
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpen();
-        }
-      }}
-      className={cn(
-        "flex cursor-pointer flex-col gap-1 rounded-lg border border-border bg-card px-2.5 py-2 text-left outline-none transition-shadow hover:border-ring/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-        dragging && "shadow-lg",
-        done && "opacity-60",
-      )}
-    >
+    <BoardCardFrame onOpen={onOpen} done={done} raised={dragging === true}>
       <div className="flex min-w-0 items-start gap-1.5">
-        <span
-          className={cn(
-            "min-w-0 flex-1 text-sm leading-5 font-medium break-words text-foreground",
-            done && "font-normal text-muted-foreground line-through decoration-1",
-          )}
-        >
-          {card.title}
-        </span>
+        <BoardCardTitle done={done}>{card.title}</BoardCardTitle>
         {hasDetails ? (
           <AlignLeftIcon
             aria-label={gt("Has details")}
@@ -169,31 +247,18 @@ export function BoardCardItem({
               {shownTasks.map((task) => {
                 const state = taskState(task, taskById);
                 return (
-                  <button
+                  <BoardCardTaskRow
                     key={task.id}
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
+                    state={state}
+                    title={task.title}
+                    onOpen={() => {
                       if (onOpenTask) onOpenTask(task);
                       else onOpen();
                     }}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    className={cn(
-                      "flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm py-0.5 text-left text-xs outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                      state === "done" || state === "waiting"
-                        ? "text-muted-foreground"
-                        : "text-foreground",
-                    )}
                   >
-                    <TaskStateMark state={state} />
-                    <span
-                      className={cn("min-w-0 flex-1 truncate", state === "done" && "line-through")}
-                    >
-                      {task.title}
-                    </span>
                     {state === "doing" ? <StepDots steps={task.steps} /> : null}
                     <ExecutorIcon executor={task.executor} />
-                  </button>
+                  </BoardCardTaskRow>
                 );
               })}
               {shownTasks.length > 0 && tasks.length > shownTasks.length ? (
@@ -217,6 +282,6 @@ export function BoardCardItem({
           ))}
         </div>
       ) : null}
-    </div>
+    </BoardCardFrame>
   );
 }
